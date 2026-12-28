@@ -1,0 +1,160 @@
+# Dogdoku
+
+Game logic-grid chủ đề chó, Expo React Native + TypeScript, một codebase cho
+Android và iOS. Toàn bộ code, hình chó (SVG vẽ gốc), màn chơi (sinh bằng thuật
+toán) đều tự viết — clean-room, không dùng code/asset/dữ liệu màn/thương hiệu
+của bất kỳ game nào khác. Chỉ học cơ chế chung họ Queens/Star Battle và bài học
+sản phẩm ở `phan-tich-meowdoku.md` (giai đoạn 1).
+
+## Cách chơi
+
+- Bàn N×N chia thành N vùng màu liên thông. Đặt N chú chó sao cho mỗi vùng màu,
+  mỗi hàng và mỗi cột có đúng 1 chú, và không hai chú nào chạm nhau — kể cả
+  chạm chéo.
+- Chạm ô luân phiên: trống → X (đánh dấu loại trừ, miễn phí) → chó → trống.
+  Đặt chó sai mất 1 tim (3 tim/màn); hết tim có thể xem quảng cáo thưởng
+  (stub) để nhận thêm 2 tim chơi tiếp, hoặc chơi lại.
+- Có gợi ý (đặt sẵn một chú chó đúng), hoàn tác (undo), chơi lại, tự đánh dấu X
+  quanh chó đúng (bật/tắt — dạy luật chạm chéo cho người mới).
+- 60 màn mở khóa tuần tự: 4×4 → 5×5 → 6×6 → 7×7 ở 4 màn đầu, sau đó trộn
+  7×7/8×8/9×9 độ khó tăng dần. Daily puzzle (bàn mới mỗi ngày, cỡ 6–8 theo
+  thứ) + streak + quà gợi ý mốc ngày 4 (+2) và ngày 7 (+5, lặp mỗi 7 ngày).
+- Chơi offline hoàn toàn; tiến trình/thống kê/cài đặt lưu bằng AsyncStorage.
+
+## Twist: Xương vàng
+
+Một số ô trên bàn có **xương vàng** (1 ô ở bàn 4–5, 2 ô ở 6–7, 3 ô ở 8–9).
+Đặt một chú chó **đúng vị trí và kề cạnh** (trên/dưới/trái/phải) ô xương vàng
+sẽ nhặt được xương: **+50 điểm** và xương mờ đi. Xương luôn nằm cạnh ít nhất
+một ô đáp án nên luôn nhặt được khi giải đúng; đặt chó lên chính ô xương là
+đặt sai (mất tim).
+
+Lý do chọn twist này: nhìn thấy ngay trong 30 giây đầu (xương vàng nổi trên
+bàn + dòng luật màu cam + bộ đếm xương), tạo mục tiêu phụ dễ hiểu bên cạnh
+luật lõi, thưởng cho việc đặt đúng sớm, và **không phá solver** — xương không
+thêm ràng buộc logic nào, nghiệm duy nhất của bàn không đổi. Nó cũng cho điểm
+số một lớp khác biệt để so tài daily mà không cần cơ chế phức tạp.
+
+## Generator + solver (nghiệm duy nhất)
+
+`src/game/puzzle.ts`:
+
+1. Đặt ngẫu nhiên một nghiệm hợp lệ (1 chó/hàng/cột, không chạm nhau).
+2. "Mọc" N vùng màu liên thông từ các ô nghiệm, cân bằng kích thước vùng.
+3. Solver backtracking bitmask tìm nghiệm phụ; nếu có, chuyển một ô chó của
+   nghiệm phụ sang vùng kề (giữ liên thông, không đụng nghiệm gốc) để phá nó.
+   Lặp đến khi solver chứng minh chỉ còn đúng 1 nghiệm.
+
+Seed xác định theo màn/ngày nên mọi người chơi thấy cùng một bàn; generator
+tự thử seed kế tiếp nếu một seed không hội tụ, nên luôn trả bàn hợp lệ.
+
+Kiểm chứng (≥100 màn, gồm cả 60 màn campaign thật):
+
+```bash
+npm run verify:generator          # mặc định kiểm 180 bàn
+npx tsx scripts/verify-generator.ts 200
+```
+
+Kết quả lần chạy gần nhất (28/12/2026): 180 bàn, 0 lỗi — 4×4: 21 bàn,
+5×5: 21, 6×6: 21, 7×7: 42, 8×8: 41, 9×9: 34; thời gian sinh trung bình
+0,8–140ms/bàn (9×9 chậm nhất, max ~0,5s), tổng ~10,6s. Script kiểm độc lập:
+đúng 1 nghiệm, nghiệm lưu trữ hợp lệ, vùng liên thông, xương nhặt được.
+
+## Chạy thử
+
+```bash
+npm install
+npm start            # Expo dev server, quét QR bằng Expo Go
+npm run android      # hoặc npm run ios / npm run web
+npm run typecheck    # tsc --noEmit
+npm run export:web   # export bản web tĩnh vào dist/
+```
+
+Ảnh chụp UI thật (export web + Chrome headless) ở `screenshots/`:
+`01-home.png`, `02-gameplay.png`, `03-win.png`, `04-paywall.png`.
+Bản web hỗ trợ deep-link QA: `?screen=game&level=5`, `?screen=win`,
+`?screen=paywall`, `?screen=daily` (chỉ web, dùng để chụp/kiểm tra).
+
+## Build Android/iOS bằng EAS
+
+Bundle ID / package name mặc định: **`com.litevn.dogdoku`** cho cả Android
+(`app.json` → `expo.android.package`) và iOS (`expo.ios.bundleIdentifier`).
+Đổi trước lần upload đầu tiên nếu muốn — sau khi đã lên store thì không đổi
+được nữa.
+
+```bash
+npm install -g eas-cli
+eas login
+eas build --platform android --profile production   # AAB cho Play
+eas build --platform ios --profile production       # IPA cho App Store
+eas build --platform android --profile preview      # APK cài thử nội bộ
+eas submit --platform android --profile production
+eas submit --platform ios --profile production
+```
+
+`eas.json` đã có sẵn 3 profile development/preview/production cho cả hai nền.
+
+## Kiếm tiền (stub trong v1)
+
+Chưa nối SDK quảng cáo/thanh toán thật. Toàn bộ điểm đặt + cấu hình nằm ở
+`src/monetization.ts`, UI paywall ở `src/screens/PaywallScreen.tsx`:
+
+- **Premium 1 năm** (giá gốc Mỹ 9,99 USD/năm; Việt Nam 99.000đ/năm, dùng thử
+  miễn phí 7 ngày): không quảng cáo xen kẽ, gợi ý không giới hạn, cứu tim
+  miễn phí, huy hiệu Premium. Gói neo chính trên paywall.
+- **Premium 1 tháng** (1,99 USD/tháng; Việt Nam 19.000đ/tháng): cùng quyền
+  lợi, cho người muốn thử ngắn hạn. Không bán gói tuần (churn và review xấu).
+- **Remove Ads mua đứt** (14,99 USD; Việt Nam 149.000đ một lần, bằng 1,5 lần
+  giá Premium năm) — thứ đối thủ không có.
+- Giá Việt Nam đặt tay ở mức ~38% giá Mỹ theo sức mua, KHÔNG để store tự quy
+  đổi tỷ giá; căn cứ và toán tiền ở `nghien-cuu-gia.md`.
+- **Quảng cáo thưởng** (người chơi chủ động bấm): cứu +2 tim khi hết tim,
+  nhận gợi ý khi hết lượt, nhân đôi điểm khi thắng.
+- **Quảng cáo xen kẽ có trần trung thực**: chỉ từ màn 10, tối đa 1 lần mỗi
+  3 màn, cách nhau ít nhất 180 giây; Premium/Remove Ads tắt hẳn. Trần này
+  ghi công khai ngay trên paywall và màn hình chính.
+- Mua/khôi phục trong v1 là stub: bấm mua chỉ bật cờ entitlement local và hiện
+  ghi chú "bản demo". Âm thanh cũng là toggle lưu được nhưng chưa có asset
+  gốc (rung dùng expo-haptics thật trên thiết bị).
+
+## Việc còn thiếu trước khi lên store
+
+Huy đã có sẵn tài khoản Google Play developer và Apple Developer. Còn lại:
+
+1. **Đăng ký app trên hai console** (Play Console + App Store Connect) với
+   bundle/package `com.litevn.dogdoku` (hoặc đổi trước lần upload đầu), tạo sản
+   phẩm: sub Premium năm + tháng và Remove Ads mua đứt trên cả hai store,
+   giá gốc USD, override riêng giá Việt Nam theo `nghien-cuu-gia.md`.
+2. **Closed test Play**: tài khoản cá nhân cần 12 tester × 14 ngày liên tục
+   trước khi được xin quyền production — nên bắt đầu sớm vì đây là đường
+   găng dài nhất.
+3. **Nối AdMob + RevenueCat thật**: cần app ID/ad unit ID từ AdMob và sản
+   phẩm thật trên console; thay các hàm stub trong `src/monetization.ts`
+   (giữ nguyên trần quảng cáo), thêm UMP consent (GDPR) + ATT prompt (iOS).
+4. **Store listing**: icon/splash đã có bản gốc đơn giản trong `assets/`
+   (nên vẽ lại đẹp hơn), ảnh chụp store (dùng `screenshots/` làm nền, chụp
+   lại trên thiết bị thật), mô tả, từ khóa, phân loại độ tuổi.
+5. **Privacy**: privacy policy URL, khai Data safety (Play) / App Privacy
+   (Apple) — hiện app không thu thập dữ liệu, nhưng AdMob/RevenueCat sẽ thay
+   đổi khai báo này.
+6. Bổ sung asset âm thanh gốc (toggle đã sẵn), kiểm thử trên thiết bị thật
+   Android + iOS (rung, AsyncStorage, hiệu năng bàn 9×9), và cân nhắc thêm
+   màn sau 60 (generator sinh vô hạn theo seed nên mở rộng rất rẻ).
+
+## Cấu trúc project
+
+```
+App.tsx                     điều hướng màn hình + nối tiến trình
+app.json / eas.json         cấu hình Expo + build EAS (com.litevn.dogdoku)
+src/game/puzzle.ts          generator + solver nghiệm duy nhất + daily/level
+src/components/Dog.tsx      chó SVG gốc (9 giống/màu), xương vàng, tim
+src/screens/HomeScreen.tsx  màn chính, chọn màn, daily/streak, thống kê, cài đặt
+src/screens/GameScreen.tsx  gameplay: tim, gợi ý, undo, thắng/thua, xương vàng
+src/screens/PaywallScreen.tsx  Premium năm/tháng + Remove Ads mua đứt (stub)
+src/monetization.ts         cấu hình trần quảng cáo + stub AdMob/RevenueCat
+src/storage.ts              AsyncStorage: tiến trình, streak, thống kê, cài đặt
+src/theme.ts                màu vùng + bảng màu chó
+scripts/verify-generator.ts kiểm chứng generator ≥100 màn nghiệm duy nhất
+screenshots/                4 ảnh chụp UI thật từ bản export web
+phan-tich-meowdoku.md       báo cáo giai đoạn 1 (bài học sản phẩm)
+```
