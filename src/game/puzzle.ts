@@ -71,7 +71,48 @@ export interface GenerateOptions {
   maxScore?: number;
   /** Reject boards scoring below this (too easy for the slot). */
   minScore?: number;
+  /** Golden bones to place (special Golden-Bone boards carry more). */
+  boneCount?: number;
 }
+
+/**
+ * Campaign difficulty band (đợt 3 mục 9). Hard/SuperHard/Golden-Bone boards
+ * occur on a clear, labelled cycle — never as unlabelled spikes:
+ *   hard    from level 21, every 5  (21, 26, 31, 36, …)
+ *   special from level 33, every 5  (33, 38, 43, 48, …) — Golden Bone, 1 heart
+ *   super   from level 35, every 10 (35, 45, 55, 65, …)
+ * The three cycles never overlap. Normal boards are score-capped below the
+ * "Khó" threshold, hard boards must score inside the Khó band and super
+ * boards inside the Siêu khó band (see labelForScore / optionsForLevel).
+ */
+export type LevelBand = 'normal' | 'hard' | 'super' | 'special';
+
+export function bandForLevel(level: number): LevelBand {
+  if (level >= 33 && level % 5 === 3) return 'special';
+  if (level >= 35 && level % 10 === 5) return 'super';
+  if (level >= 21 && level % 5 === 1) return 'hard';
+  return 'normal';
+}
+
+export function isSpecialLevel(level: number): boolean {
+  return bandForLevel(level) === 'special';
+}
+
+/** Visible badge for a band; normal boards carry their score label instead. */
+export function bandLabel(band: LevelBand): string | null {
+  if (band === 'hard') return 'KHÓ';
+  if (band === 'super') return 'SIÊU KHÓ';
+  if (band === 'special') return 'XƯƠNG VÀNG';
+  return null;
+}
+
+/**
+ * Dynamic-difficulty relief (đợt 3 mục 9), decided by the app from the
+ * player's recent results and always shown to the player:
+ *   easier   — regenerate the frontier board one tier/score-band lower
+ *   givenDog — same board, one correct dog placed for free at the start
+ */
+export type ReliefMode = 'easier' | 'givenDog';
 
 /** Deterministic PRNG (mulberry32) so levels/daily puzzles are stable. */
 export function mulberry32(seed: number): () => number {
@@ -1078,11 +1119,17 @@ class LogicSolver {
   }
 }
 
+/**
+ * Score bands (recalibrated đợt 3 so the labelled cycle is honest):
+ * normal boards are capped < 95 ("Vừa" at most), scheduled hard boards must
+ * land in 95–139 ("Khó"), super boards at 140+ ("Siêu khó"). A board the
+ * player meets without a Khó/Siêu khó badge is therefore never a hard board.
+ */
 export function labelForScore(score: number): string {
-  if (score < 46) return 'Dễ';
-  if (score < 70) return 'Vừa';
-  if (score < 112) return 'Khó';
-  return 'Rất khó';
+  if (score < 50) return 'Dễ';
+  if (score < 95) return 'Vừa';
+  if (score < 140) return 'Khó';
+  return 'Siêu khó';
 }
 
 /** Grade a board with the logic solver (no guessing allowed). */
@@ -1233,7 +1280,12 @@ function tryGenerate(
 }
 
 /** Pick golden-bone cells: non-solution cells next to a solution dog. */
-function placeBones(n: number, sol: number[], rand: () => number): { row: number; col: number }[] {
+function placeBones(
+  n: number,
+  sol: number[],
+  rand: () => number,
+  boneCount?: number,
+): { row: number; col: number }[] {
   const solSet = new Set(sol.map((c, r) => r * n + c));
   const candidates: { row: number; col: number }[] = [];
   sol.forEach((c, r) => {
@@ -1245,7 +1297,7 @@ function placeBones(n: number, sol: number[], rand: () => number): { row: number
       }
     }
   });
-  const want = n <= 5 ? 1 : n <= 7 ? 2 : 3;
+  const want = boneCount ?? (n <= 5 ? 1 : n <= 7 ? 2 : n <= 9 ? 3 : 4);
   return shuffled(candidates, rand).slice(0, want);
 }
 
@@ -1263,7 +1315,7 @@ export function generatePuzzle(size: number, seed: number, opts: GenerateOptions
   // Daily/random boards get a score ceiling too, so no single day spikes.
   const effectiveOpts: GenerateOptions = {
     ...opts,
-    maxScore: opts.maxScore ?? (size >= 9 ? 280 : size === 8 ? 200 : size === 7 ? 140 : undefined),
+    maxScore: opts.maxScore ?? (size >= 10 ? 320 : size === 9 ? 280 : size === 8 ? 200 : size === 7 ? 140 : undefined),
   };
   const cacheKey = [
     size,
@@ -1273,6 +1325,7 @@ export function generatePuzzle(size: number, seed: number, opts: GenerateOptions
     effectiveOpts.minTierUsed ?? '',
     effectiveOpts.minScore ?? '',
     effectiveOpts.maxScore ?? '',
+    effectiveOpts.boneCount ?? '',
   ].join(':');
   const cached = puzzleCache.get(cacheKey);
   if (cached) return cached;
@@ -1282,7 +1335,7 @@ export function generatePuzzle(size: number, seed: number, opts: GenerateOptions
     const rand = mulberry32(s);
     const built = tryGenerate(size, rand, tier, anchorCount, effectiveOpts);
     if (built) {
-      const bones = placeBones(size, built.solution, rand);
+      const bones = placeBones(size, built.solution, rand, effectiveOpts.boneCount);
       const puzzle: Puzzle = {
         size,
         regions: built.regions,
@@ -1293,6 +1346,11 @@ export function generatePuzzle(size: number, seed: number, opts: GenerateOptions
         difficulty: built.difficulty,
       };
       puzzleCache.set(cacheKey, puzzle);
+      // Campaign vô hạn: trần cache để phiên chơi dài không phình bộ nhớ.
+      if (puzzleCache.size > 64) {
+        const oldest = puzzleCache.keys().next().value;
+        if (oldest !== undefined) puzzleCache.delete(oldest);
+      }
       return puzzle;
     }
     s = (s + 1) >>> 0;
@@ -1304,7 +1362,13 @@ export function generatePuzzle(size: number, seed: number, opts: GenerateOptions
 // technique tier rises in bands, anchors shrink as the tier rises.
 // ---------------------------------------------------------------------------
 
-/** Board size progression: slow onboarding, 9×9 only from ~level 29. */
+/**
+ * Board size progression: slow onboarding (9×9 first at level 29), then an
+ * endless campaign from level 61 mixing 8/9/10×10 with 10×10 growing more
+ * frequent. 11×11 is deliberately NOT used: on a ~360px-wide phone the board
+ * is ~344px, so an 11×11 cell would be ~31px — too small to tap reliably
+ * (10×10 ≈ 34px is the phone limit; see README đợt 3).
+ */
 export function sizeForLevel(level: number): number {
   if (level <= 2) return 4;
   if (level <= 5) return 5;
@@ -1312,11 +1376,27 @@ export function sizeForLevel(level: number): number {
   if (level <= 14) return [7, 6, 7, 7, 7][level - 10];
   if (level <= 20) return [7, 8, 7, 8, 7, 8][level - 15];
   if (level <= 27) return [8, 7, 8, 8, 7, 8, 8][level - 21];
-  const pattern = [8, 9, 8, 9, 9, 8, 9, 8];
-  return pattern[(level - 28) % pattern.length];
+  if (level <= 60) {
+    const pattern = [8, 9, 8, 9, 9, 8, 9, 8];
+    return pattern[(level - 28) % pattern.length];
+  }
+  // Endless campaign (61+): band boards alternate 9/10×10, normal boards mix
+  // 8/9/10×10 with the 10×10 share rising every 40 levels.
+  const band = bandForLevel(level);
+  if (band === 'special') return Math.floor((level - 33) / 5) % 2 === 0 ? 9 : 10;
+  if (band === 'super') return Math.floor((level - 35) / 10) % 2 === 0 ? 9 : 10;
+  if (band === 'hard') return Math.floor((level - 21) / 5) % 3 === 2 ? 8 : Math.floor((level - 21) / 5) % 2 === 0 ? 9 : 10;
+  const decade = Math.min(3, Math.floor((level - 61) / 40));
+  const patterns = [
+    [8, 9, 10, 9, 8, 9, 10, 9],
+    [9, 8, 10, 9, 10, 8, 9, 10],
+    [9, 10, 8, 10, 9, 10, 9, 10],
+    [10, 9, 10, 9, 10, 8, 10, 9],
+  ];
+  return patterns[decade][(level - 61) % patterns[decade].length];
 }
 
-/** Highest logic technique a level may demand. */
+/** Highest logic technique a level may demand (before band/relief tweaks). */
 export function tierForLevel(level: number): LogicTier {
   if (level <= 5) return 1;
   if (level <= 14) return 2;
@@ -1325,25 +1405,60 @@ export function tierForLevel(level: number): LogicTier {
 }
 
 function anchorCountForLevel(level: number): number {
+  if (bandForLevel(level) !== 'normal' && level > 60) return 1;
   if (level <= 2) return 2;
   if (level <= 9) return 3;
-  if (level <= 27) return 2;
   if (level <= 40) return 2;
-  return 1;
+  if (level <= 60) return 1;
+  return 2; // endless normal boards: 2 anchors keeps the score cap reachable
 }
 
-function optionsForLevel(level: number): GenerateOptions {
+function optionsForLevel(level: number, relief?: ReliefMode | null): GenerateOptions {
+  const band = bandForLevel(level);
+  const size = sizeForLevel(level);
+  let tier = tierForLevel(level);
+  // Endless normal 10×10 at tier 4 rarely scores under the normal cap and
+  // generates slowly; tier 3 + 2 anchors is the honest "Vừa" 10×10.
+  if (level > 60 && band === 'normal' && size >= 10) tier = 3;
   const opts: GenerateOptions = {
-    maxTier: tierForLevel(level),
+    maxTier: tier,
     anchorCount: anchorCountForLevel(level),
   };
-  // Later bands must actually use deeper techniques, not just allow them,
-  // and score caps keep a single board from spiking far above its band.
+  // Later bands must actually use deeper techniques, not just allow them.
   if (level >= 9) opts.minTierUsed = 2;
   if (level >= 28) opts.minTierUsed = 3;
-  if (level <= 27) opts.maxScore = 115;
-  else if (level <= 44) opts.maxScore = 185;
-  else opts.maxScore = 265;
+
+  // Score bands per labelled cycle (đợt 3 mục 9): normal boards never reach
+  // "Khó", hard boards must be Khó, super boards must be Siêu khó, and the
+  // 1-heart Golden-Bone board is challenging but capped below Siêu khó.
+  if (band === 'hard') {
+    opts.minScore = 95;
+    opts.maxScore = 139;
+    opts.anchorCount = Math.min(opts.anchorCount ?? 2, level > 40 ? 1 : 2);
+  } else if (band === 'super') {
+    opts.minScore = 140;
+    opts.maxScore = 320;
+    opts.minTierUsed = 4;
+    opts.anchorCount = 1;
+  } else if (band === 'special') {
+    opts.minScore = 80;
+    opts.maxScore = 139;
+    opts.minTierUsed = 3;
+    opts.anchorCount = 1;
+    opts.boneCount = size >= 9 ? 6 : 5;
+  } else {
+    opts.maxScore = 94;
+  }
+
+  if (relief === 'easier') {
+    // One band lower, transparently: lower technique tier, one more anchor
+    // foothold, and the score ceiling of the band below.
+    opts.maxTier = Math.max(1, (opts.maxTier ?? 4) - 1) as LogicTier;
+    opts.anchorCount = (opts.anchorCount ?? 1) + 1;
+    opts.minScore = undefined;
+    opts.minTierUsed = Math.min(opts.minTierUsed ?? 1, 2);
+    opts.maxScore = band === 'super' ? 139 : band === 'normal' ? 80 : 94;
+  }
   return opts;
 }
 
@@ -1369,8 +1484,14 @@ export function seedForLevel(level: number): number {
   return (CURATED_SEEDS[level] ?? level * 7919 + 104729) >>> 0;
 }
 
-export function puzzleForLevel(level: number): Puzzle {
-  return generatePuzzle(sizeForLevel(level), seedForLevel(level), optionsForLevel(level));
+export function puzzleForLevel(
+  level: number,
+  opts: { relief?: ReliefMode | null } = {},
+): Puzzle {
+  const relief = opts.relief ?? null;
+  // 'givenDog' keeps the exact same board; only 'easier' regenerates.
+  const seed = seedForLevel(level) + (relief === 'easier' ? 555001 : 0);
+  return generatePuzzle(sizeForLevel(level), seed >>> 0, optionsForLevel(level, relief));
 }
 
 /** Difficulty label from the board's logic score (cached generation). */
@@ -1379,25 +1500,48 @@ export function difficultyForLevel(level: number): string {
 }
 
 /** Generate the next level's board in the background so "next" is instant. */
-export function prefetchLevel(level: number): void {
-  if (level < 1 || level > 60) return;
+export function prefetchLevel(level: number, relief?: ReliefMode | null): void {
+  if (level < 1) return;
   setTimeout(() => {
     try {
-      puzzleForLevel(level);
+      puzzleForLevel(level, { relief });
     } catch {
       // Prefetch is best-effort only.
     }
   }, 60);
 }
 
-/** Daily puzzle: same for everyone on a given local date, size 6–8 by weekday. */
-export function dailyPuzzle(date: Date): Puzzle {
+/**
+ * Daily board size grows with the player's progress (đợt 3 mục 10):
+ * newcomers 7×7, mid-progress 8×8, veterans 9×10 and 10×10 at weekends.
+ * `unlockedLevel` is the frontier campaign level (1 for a new player).
+ */
+export function dailySizeForProgress(unlockedLevel: number, date: Date): number {
+  if (unlockedLevel >= 56) return date.getDay() === 0 || date.getDay() === 6 ? 10 : 9;
+  if (unlockedLevel >= 36) return 9;
+  if (unlockedLevel >= 16) return 8;
+  return 7;
+}
+
+/**
+ * Daily puzzle for a local date. The seed includes the size, so players in
+ * different progress tiers get the board sized for their tier; everyone in
+ * the same tier shares the same daily board. Score-capped so no single day
+ * spikes into Siêu khó.
+ */
+export function dailyPuzzle(date: Date, unlockedLevel = 1): Puzzle {
   const y = date.getFullYear();
   const m = date.getMonth() + 1;
   const d = date.getDate();
-  const seed = (y * 10000 + m * 100 + d) * 31 + 7;
-  const size = 6 + (date.getDay() % 3); // 6,7,8 rotation
-  return generatePuzzle(size, seed >>> 0);
+  const size = dailySizeForProgress(unlockedLevel, date);
+  const seed = (y * 10000 + m * 100 + d) * 31 + 7 + size * 100003;
+  const opts: GenerateOptions =
+    size >= 9
+      ? { maxTier: 3, anchorCount: 2, maxScore: size >= 10 ? 125 : 115 }
+      : size === 8
+        ? { maxTier: 3, anchorCount: 2, maxScore: 110 }
+        : { maxTier: 2, anchorCount: 2, maxScore: 95 };
+  return generatePuzzle(size, seed >>> 0, opts);
 }
 
 export function dateKey(date: Date): string {

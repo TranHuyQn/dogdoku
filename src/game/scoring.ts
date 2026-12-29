@@ -17,6 +17,11 @@ export const DOG_POINTS_BY_TIER: Record<LogicTier, number> = {
 
 export const BONE_POINTS = 50;
 
+/** Bàn Xương Vàng đặc biệt (đợt 3 mục 9+11): xương đáng giá gấp đôi… */
+export const SPECIAL_BONE_POINTS = 100;
+/** …cộng thưởng thắng bàn đặc biệt, và quà công cụ theo số xương (retention.ts). */
+export const SPECIAL_WIN_BONUS = 250;
+
 /**
  * Điểm combo cộng thêm cho hành động đúng thứ `combo` liên tiếp
  * (combo tính sau khi đã cộng hành động hiện tại). Hành động đầu +0,
@@ -63,7 +68,13 @@ export function heartsBonus(heartsLeft: number): number {
  * Sao theo tim còn; dùng gợi ý/chỉ chỗ/công cụ/cứu hộ trong màn thì trần
  * 2 sao (giữ giá trị 3 sao cho lần chơi tự lực).
  */
-export function starsFor(heartsLeft: number, toolCapped: boolean): number {
-  const byHearts = heartsLeft >= 3 ? 3 : heartsLeft === 2 ? 2 : 1;
+export function starsFor(
+  heartsLeft: number,
+  toolCapped: boolean,
+  maxHearts = 3,
+): number {
+  // Theo số tim đã mất: bàn đặc biệt 1 tim thắng sạch vẫn được 3 sao.
+  const lost = Math.max(0, maxHearts - heartsLeft);
+  const byHearts = lost === 0 ? 3 : lost === 1 ? 2 : 1;
   return toolCapped ? Math.min(2, byHearts) : byHearts;
 }

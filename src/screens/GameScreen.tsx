@@ -25,6 +25,7 @@ import {
   DOG_POINTS_BY_TIER,
   heartsBonus,
   praiseForCombo,
+  SPECIAL_BONE_POINTS,
   starsFor,
   timeBonus,
 } from '../game/scoring';
@@ -77,6 +78,19 @@ interface Props {
   demoPrefillDogs?: number;
   demoWin?: boolean;
   interstitialDue?: boolean;
+  /** Bàn Xương Vàng đặc biệt (đợt 3 mục 9): 1 tim, được bỏ qua, thưởng lớn. */
+  special?: boolean;
+  initialHearts?: number;
+  bonePoints?: number;
+  winBonusPoints?: number;
+  /** Độ khó động: cho sẵn 1 chó đúng + lý do hiển thị minh bạch. */
+  givenDog?: boolean;
+  reliefNotice?: string | null;
+  /** Phần thưởng sẽ nhận khi thắng (mảnh tranh/quà công cụ), hiện ở modal. */
+  winRewardText?: string | null;
+  onLose?: (info: { score: number; timeSec: number; bonesCollected: number }) => void;
+  onSkip?: () => void;
+  onRestartWithRelief?: () => void;
   onConsumeTool: (kind: ToolKind) => void;
   onRefundTool: (kind: ToolKind) => void;
   /** Quảng cáo thưởng xem xong: +1 lượt công cụ vào kho. */
@@ -118,6 +132,66 @@ interface FlyingBone {
 
 const key = (r: number, c: number) => `${r},${c}`;
 
+/**
+ * Ô chó cho sẵn khi relief (mục 9): ưu tiên vùng nhỏ nhất (nước mở đầu) và
+ * không kề xương để xương vẫn là phần thưởng người chơi tự nhặt.
+ */
+function givenDogCell(puzzle: Puzzle): { r: number; c: number } {
+  const n = puzzle.size;
+  const regionSize = new Array<number>(n).fill(0);
+  puzzle.regions.forEach((row) => row.forEach((g) => regionSize[g]++));
+  const boneSet = new Set(puzzle.bones.map((b) => key(b.row, b.col)));
+  const rows = [...Array(n).keys()].sort(
+    (a, b) =>
+      regionSize[puzzle.regions[a][puzzle.solution[a]]] -
+      regionSize[puzzle.regions[b][puzzle.solution[b]]],
+  );
+  for (const r of rows) {
+    const c = puzzle.solution[r];
+    const nearBone = [[1, 0], [-1, 0], [0, 1], [0, -1]].some(([dr, dc]) =>
+      boneSet.has(key(r + dr, c + dc)),
+    );
+    if (!nearBone) return { r, c };
+  }
+  return { r: rows[0], c: puzzle.solution[rows[0]] };
+}
+
+function startBoard(puzzle: Puzzle, givenDog: boolean, autoX: boolean) {
+  const n = puzzle.size;
+  const cells: CellState[][] = Array.from({ length: n }, () =>
+    new Array<CellState>(n).fill(0),
+  );
+  const locked = new Set<string>();
+  const bones = new Set<string>();
+  const scoredX = new Set<string>();
+  if (givenDog) {
+    const { r, c } = givenDogCell(puzzle);
+    cells[r][c] = 2;
+    locked.add(key(r, c));
+    const boneSet = new Set(puzzle.bones.map((b) => key(b.row, b.col)));
+    for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
+      const k = key(r + dr, c + dc);
+      if (boneSet.has(k)) bones.add(k);
+    }
+    if (autoX) {
+      const region = puzzle.regions[r][c];
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          if (i === r && j === c) continue;
+          const excluded =
+            i === r || j === c || puzzle.regions[i][j] === region ||
+            (Math.abs(i - r) <= 1 && Math.abs(j - c) <= 1);
+          if (excluded && cells[i][j] === 0) {
+            cells[i][j] = 1;
+            scoredX.add(key(i, j));
+          }
+        }
+      }
+    }
+  }
+  return { cells, locked, bones, scoredX };
+}
+
 export default function GameScreen(props: Props) {
   const { puzzle } = props;
   const n = puzzle.size;
@@ -144,11 +218,19 @@ export default function GameScreen(props: Props) {
     [n],
   );
 
-  const [cells, setCells] = useState<CellState[][]>(emptyBoard);
-  const [locked, setLocked] = useState<Set<string>>(new Set());
-  const [hearts, setHearts] = useState(3);
+  const maxHearts = props.initialHearts ?? (props.special ? 1 : 3);
+  const bonePoints = props.bonePoints ?? (props.special ? SPECIAL_BONE_POINTS : BONE_POINTS);
+  const initialBoard = useMemo(
+    () => startBoard(puzzle, !!props.givenDog, props.settings.autoX),
+    // Chỉ dựng bàn khởi đầu một lần cho phiên chơi này.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+  const [cells, setCells] = useState<CellState[][]>(initialBoard.cells);
+  const [locked, setLocked] = useState<Set<string>>(initialBoard.locked);
+  const [hearts, setHearts] = useState(maxHearts);
   const [score, setScore] = useState(0);
-  const [bonesGot, setBonesGot] = useState<Set<string>>(new Set());
+  const [bonesGot, setBonesGot] = useState<Set<string>>(initialBoard.bones);
   const [elapsed, setElapsed] = useState(0);
   const [status, setStatus] = useState<'playing' | 'won' | 'lost'>('playing');
   const [toast, setToast] = useState<string | null>(null);
@@ -196,7 +278,7 @@ export default function GameScreen(props: Props) {
   const mouseModeRef = useRef(false);
   const mouseSelRef = useRef<Set<string>>(new Set());
   /** Ô X đã tính điểm/combo lần đầu — chống farm điểm bằng bật/tắt X. */
-  const scoredXRef = useRef<Set<string>>(new Set());
+  const scoredXRef = useRef<Set<string>>(new Set(initialBoard.scoredX));
   const lastTapRef = useRef<{ cell: string; time: number } | null>(null);
   const boneWarnedRef = useRef<Set<string>>(new Set());
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -286,8 +368,9 @@ export default function GameScreen(props: Props) {
   }, []);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const winReported = useRef(false);
+  const loseReported = useRef(false);
   const previousBones = useRef<Set<string> | null>(null);
-  const previousHearts = useRef(3);
+  const previousHearts = useRef(maxHearts);
   const previousScore = useRef(0);
   const heartAnims = useRef([0, 1, 2].map(() => new Animated.Value(0))).current;
   const scorePop = useRef(new Animated.Value(0)).current;
@@ -425,7 +508,7 @@ export default function GameScreen(props: Props) {
         const k = key(a, b);
         if (boneSet.has(k) && !bonesDraft.has(k)) {
           bonesDraft.add(k);
-          gained += BONE_POINTS;
+          gained += bonePoints;
         }
       }
       if (props.settings.autoX) {
@@ -445,7 +528,7 @@ export default function GameScreen(props: Props) {
       }
       return gained;
     },
-    [boneSet, n, props.settings.autoX, puzzle.regions],
+    [bonePoints, boneSet, n, props.settings.autoX, puzzle.regions],
   );
 
   const finishIfWon = useCallback(
@@ -453,7 +536,8 @@ export default function GameScreen(props: Props) {
       if (lockedCount < n) return false;
       // Điểm v2: thưởng thời gian mức phụ (trần 50), sao trần 2 nếu đã
       // dùng gợi ý/chỉ chỗ/công cụ/cứu hộ trong màn.
-      const total = finalScore + heartsBonus(heartsNow) + timeBonus(n, elapsed);
+      const total =
+        finalScore + heartsBonus(heartsNow) + timeBonus(n, elapsed) + (props.winBonusPoints ?? 0);
       setScoreBoth(total);
       setStatusBoth('won');
       buzz('success');
@@ -465,12 +549,12 @@ export default function GameScreen(props: Props) {
           timeSec: elapsed,
           heartsLeft: heartsNow,
           bonesCollected: bonesCount,
-          stars: starsFor(heartsNow, starCappedRef.current),
+          stars: starsFor(heartsNow, starCappedRef.current, maxHearts),
         });
       }
       return true;
     },
-    [n, elapsed, buzz, props, setScoreBoth, setStatusBoth],
+    [n, elapsed, buzz, maxHearts, props, setScoreBoth, setStatusBoth],
   );
 
   // Demo/screenshot prefill (only used via web query params).
@@ -502,7 +586,7 @@ export default function GameScreen(props: Props) {
           break;
         }
       }
-      outer: for (let r = n - 1; r >= 0; r--) {
+      outer: for (let r = n - 1; r >= 0 && maxHearts > 1; r--) {
         for (let c = 0; c < n; c++) {
           if (draft[r][c] === 0 && puzzle.solution[r] !== c && !boneSet.has(key(r, c))) {
             draft[r][c] = 3;
@@ -510,7 +594,7 @@ export default function GameScreen(props: Props) {
           }
         }
       }
-      setHeartsBoth(2);
+      setHeartsBoth(Math.max(1, maxHearts - 1));
       setComboBoth(5);
       // Banner gợi ý mẫu cho screenshot/QA: vùng của chú chó kế tiếp.
       const nextRow = Math.min(prefill, n - 1);
@@ -543,15 +627,16 @@ export default function GameScreen(props: Props) {
 
   /** Chữ khen bay lên + âm thanh khen leo thang khi combo chạm mốc. */
   const maybePraise = useCallback(
-    (oldCombo: number, newCombo: number, r: number, c: number, points: number) => {
+    (oldCombo: number, newCombo: number, r: number, c: number, points: number): boolean => {
       for (let comboAt = oldCombo + 1; comboAt <= newCombo; comboAt++) {
         const praiseHit = praiseForCombo(comboAt);
         if (praiseHit) {
           setPraise({ id: Date.now(), text: praiseHit.text, points, r, c });
           playPraise(praiseHit.tier);
-          return;
+          return true;
         }
       }
+      return false;
     },
     [],
   );
@@ -627,14 +712,17 @@ export default function GameScreen(props: Props) {
         let gained = applyCorrectDog(draft, r, c, bonesDraft, DOG_POINTS_BY_TIER[tier]);
         const bonesNow = bonesDraft.size - bonesBefore;
         const oldCombo = comboRef.current;
+        let praised = false;
         if (opts.viaTool) {
           // Công cụ đặt hộ: không nối combo, không khen.
           setComboBoth(0);
         } else {
-          const newCombo = oldCombo + 1;
+          // Xương vàng cộng thêm combo (mục 11): mỗi xương nhặt được nối
+          // thêm một mắt xích vào chuỗi hành động đúng.
+          const newCombo = oldCombo + 1 + bonesNow;
           setComboBoth(newCombo);
           gained += comboBonus(newCombo);
-          maybePraise(oldCombo, newCombo, r, c, gained);
+          praised = maybePraise(oldCombo, newCombo, r, c, gained);
         }
         const newLocked = new Set(lockedRef.current);
         newLocked.add(k);
@@ -647,7 +735,20 @@ export default function GameScreen(props: Props) {
         playSfx('dog');
         if (bonesNow > 0) {
           playSfx('bone');
-          showToast(`Nhặt xương vàng! +${bonesNow * BONE_POINTS} điểm`);
+          if (bonesNow >= 2) playPraise(2);
+          if (!praised && !opts.viaTool) {
+            setPraise({
+              id: Date.now(),
+              text: 'Xương vàng!',
+              points: bonesNow * bonePoints,
+              r,
+              c,
+            });
+          }
+          showToast(
+            `Nhặt ${bonesNow} xương vàng! +${bonesNow * bonePoints} điểm` +
+              (props.special ? ' — thưởng cuối bàn tính theo số xương.' : ''),
+          );
         }
         finishIfWon(newLocked.size, newScore, bonesDraft.size, heartsRef.current);
         return true;
@@ -663,6 +764,14 @@ export default function GameScreen(props: Props) {
       playSfx('wrong');
       if (h <= 0) {
         setStatusBoth('lost');
+        if (!loseReported.current) {
+          loseReported.current = true;
+          props.onLose?.({
+            score: scoreRef.current,
+            timeSec: elapsed,
+            bonesCollected: bonesRef.current.size,
+          });
+        }
       } else {
         showToast(
           boneSet.has(k)
@@ -690,6 +799,7 @@ export default function GameScreen(props: Props) {
       setStatusBoth,
       showToast,
       xList,
+      bonePoints,
     ],
   );
 
@@ -1295,7 +1405,7 @@ export default function GameScreen(props: Props) {
       setCellsBoth(draft);
       setRedOrderBoth(order);
     }
-    const heartsNow = Math.min(3, heartsRef.current + 1);
+    const heartsNow = Math.min(maxHearts, heartsRef.current + 1);
     setHeartsBoth(heartsNow);
     if (statusRef.current === 'lost') setStatusBoth('playing');
     playSfx('heal');
@@ -1304,6 +1414,10 @@ export default function GameScreen(props: Props) {
   };
 
   const onHeal = async () => {
+    if (props.special) {
+      showToast('Bàn Xương Vàng chỉ có 1 tim — không hồi tim/cứu hộ, nhưng được bỏ qua.');
+      return;
+    }
     if ((status !== 'playing' && status !== 'lost') || adBusy) return;
     if (!props.healUnlocked) {
       showToast(`Hồi tim mở khóa ở màn ${props.healUnlockLevel}.`);
@@ -1313,7 +1427,7 @@ export default function GameScreen(props: Props) {
       showToast('Chưa có lỗi nào trong màn — Hồi tim chỉ dùng khi đã đặt sai.');
       return;
     }
-    if (heartsRef.current >= 3) {
+    if (heartsRef.current >= maxHearts) {
       showToast('Tim đã đầy, chưa cần hồi tim.');
       return;
     }
@@ -1325,11 +1439,12 @@ export default function GameScreen(props: Props) {
   };
 
   const restart = () => {
-    setCellsBoth(emptyBoard());
-    setLockedBoth(new Set());
-    setHeartsBoth(3);
+    const start = startBoard(puzzle, !!props.givenDog, props.settings.autoX);
+    setCellsBoth(start.cells);
+    setLockedBoth(start.locked);
+    setHeartsBoth(maxHearts);
     setScoreBoth(0);
-    setBonesBoth(new Set());
+    setBonesBoth(start.bones);
     setElapsed(0);
     setStatusBoth('playing');
     setDoubled(false);
@@ -1345,19 +1460,21 @@ export default function GameScreen(props: Props) {
     setHintInfo(null);
     setPraise(null);
     setRevivesUsed(0);
-    scoredXRef.current = new Set();
+    scoredXRef.current = new Set(start.scoredX);
     lastTapRef.current = null;
     boneWarnedRef.current = new Set();
     setFlyingBones([]);
     setBoardNonce((x) => x + 1);
     history.current = [];
     winReported.current = false;
+    loseReported.current = false;
     playSfx('click');
   };
 
   // --- Mục 12: cứu hộ quảng cáo +2 tim, tối đa 2 lần/màn, Premium không
   // còn cứu hộ miễn phí (quà công cụ ngày thay thế). ---
   const revive = async () => {
+    if (props.special) return; // 1 tim duy nhất, không cứu hộ quảng cáo
     if (revivesUsed >= AD_CONFIG.reviveMaxPerLevel || adBusy) return;
     setAdBusy('Đang tải quảng cáo thưởng (bản demo)…');
     const ok = await showRewardedAdStub('revive');
@@ -1410,7 +1527,7 @@ export default function GameScreen(props: Props) {
 
   const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const ss = String(elapsed % 60).padStart(2, '0');
-  const stars = starsFor(hearts, starCapped);
+  const stars = starsFor(hearts, starCapped, maxHearts);
   const levelMatch = props.title.match(/^Màn\s+(.+)$/);
   const headerLabel = levelMatch ? 'Màn' : 'Thử thách';
   const headerValue = levelMatch ? levelMatch[1] : 'Hôm nay';
@@ -1476,7 +1593,7 @@ export default function GameScreen(props: Props) {
         <Entrance delay={60} style={styles.fullWidth}>
           <View style={styles.statusPill}>
             <View style={styles.hearts}>
-              {[0, 1, 2].map((i) => {
+              {Array.from({ length: maxHearts }, (_, i) => i).map((i) => {
                 const v = heartAnims[i];
                 return (
                   <Animated.View
@@ -1525,6 +1642,13 @@ export default function GameScreen(props: Props) {
           </View>
         </Entrance>
 
+        {props.reliefNotice && (
+          <View style={styles.hintBanner}>
+            <SparkleIcon size={17} />
+            <Text style={styles.hintBannerText}>{props.reliefNotice}</Text>
+          </View>
+        )}
+
         <Entrance delay={110} style={styles.fullWidth}>
           <View style={styles.rulesCard}>
             <View style={styles.rulesRow}>
@@ -1534,8 +1658,22 @@ export default function GameScreen(props: Props) {
             </View>
             <View style={styles.boneRule}>
               <GoldenBone size={21} />
-              <Text style={styles.boneRuleText}>Chó cạnh xương vàng: +50 điểm</Text>
+              <Text style={styles.boneRuleText}>
+                Chó cạnh xương vàng: +{bonePoints} điểm
+                {props.special ? ' • thắng bàn đặc biệt thưởng theo số xương nhặt được' : ''}
+              </Text>
             </View>
+            {props.special && (
+              <>
+                <Text style={styles.tutorialText}>
+                  Bàn Xương Vàng: chỉ 1 tim, sai là kết thúc — nhưng được bỏ qua bất cứ lúc
+                  nào, không mất chuỗi thắng và không chặn màn tiếp theo.
+                </Text>
+                {props.onSkip && (
+                  <GhostButton label="Bỏ qua bàn đặc biệt ›" onPress={props.onSkip} wide />
+                )}
+              </>
+            )}
             <Text style={styles.tutorialText}>
               Chạm: đánh dấu X • Chạm đúp hoặc giữ lâu: đặt chó • Vuốt: gạch X hàng loạt
             </Text>
@@ -1611,6 +1749,7 @@ export default function GameScreen(props: Props) {
                 <FlyingBoneView
                   key={flight.id}
                   flight={flight}
+                  points={bonePoints}
                   cellSize={cellSize}
                   boardSize={boardSize}
                   onDone={() => setFlyingBones((prev) => prev.filter((f) => f.id !== flight.id))}
@@ -1834,21 +1973,25 @@ export default function GameScreen(props: Props) {
             <IdleBob distance={3} rotate={5}>
               <Dog variant={2} size={92} />
             </IdleBob>
-            <Text style={styles.modalTitle}>Hết tim rồi!</Text>
+            <Text style={styles.modalTitle}>
+              {props.special ? 'Bàn đặc biệt kết thúc' : 'Hết tim rồi!'}
+            </Text>
             <Text style={styles.modalText}>
               Còn {n - locked.size} chú chó chưa về nhà.
-              {revivesUsed < AD_CONFIG.reviveMaxPerLevel
-                ? ` Xem quảng cáo để nhận thêm ${AD_CONFIG.reviveHearts} tim và chơi tiếp bàn này? (Cứu hộ tối đa ${AD_CONFIG.reviveMaxPerLevel} lần/màn, đã dùng ${revivesUsed}.)`
-                : ' Đã dùng hết lượt cứu hộ quảng cáo của màn này.'}
+              {props.special
+                ? ' Bàn Xương Vàng chỉ có 1 tim — thua không mất chuỗi thắng, không chặn màn tiếp theo. Chơi lại hoặc bỏ qua đều được.'
+                : revivesUsed < AD_CONFIG.reviveMaxPerLevel
+                  ? ` Xem quảng cáo để nhận thêm ${AD_CONFIG.reviveHearts} tim và chơi tiếp bàn này? (Cứu hộ tối đa ${AD_CONFIG.reviveMaxPerLevel} lần/màn, đã dùng ${revivesUsed}.)`
+                  : ' Đã dùng hết lượt cứu hộ quảng cáo của màn này.'}
             </Text>
-            {revivesUsed < AD_CONFIG.reviveMaxPerLevel && (
+            {!props.special && revivesUsed < AD_CONFIG.reviveMaxPerLevel && (
               <ChunkyButton
                 label={`Xem quảng cáo, +${AD_CONFIG.reviveHearts} tim`}
                 onPress={revive}
                 style={styles.modalPrimary}
               />
             )}
-            {props.healUnlocked && props.healTools > 0 && redOrder.length > 0 && (
+            {!props.special && props.healUnlocked && props.healTools > 0 && redOrder.length > 0 && (
               <GhostButton
                 label={`Hồi tim (còn ${props.healTools} lượt)`}
                 onPress={onHeal}
@@ -1856,6 +1999,20 @@ export default function GameScreen(props: Props) {
               />
             )}
             <GhostButton label="Chơi lại từ đầu" onPress={restart} wide />
+            {props.onRestartWithRelief && (
+              <GhostButton
+                label="Chơi lại với hỗ trợ giảm độ khó"
+                onPress={props.onRestartWithRelief}
+                wide
+              />
+            )}
+            {props.special && props.onSkip && (
+              <ChunkyButton
+                label="Bỏ qua, mở màn tiếp theo ›"
+                onPress={props.onSkip}
+                style={styles.modalPrimary}
+              />
+            )}
             <GhostButton label="Về màn hình chính" onPress={props.onExit} wide />
           </ModalCard>
         </View>
@@ -1885,6 +2042,8 @@ export default function GameScreen(props: Props) {
             <Text style={styles.modalText}>
               Điểm: {score} • Thời gian: {mm}:{ss} • Tim còn: {hearts}
               {'\n'}Xương vàng: {bonesGot.size}/{puzzle.bones.length}
+              {props.winBonusPoints ? `\nThưởng thắng bàn đặc biệt: +${props.winBonusPoints} điểm` : ''}
+              {props.winRewardText ? `\nPhần thưởng: ${props.winRewardText}` : ''}
               {starCapped ? '\nĐã dùng công cụ/cứu hộ: màn này tối đa 2 sao.' : ''}
               {doubled ? '\nĐiểm đã nhân đôi và lưu vào kỷ lục.' : ''}
             </Text>
@@ -2547,11 +2706,13 @@ function DogPop({
 
 function FlyingBoneView({
   flight,
+  points = 50,
   cellSize,
   boardSize,
   onDone,
 }: {
   flight: FlyingBone;
+  points?: number;
   cellSize: number;
   boardSize: number;
   onDone: () => void;
@@ -2628,7 +2789,7 @@ function FlyingBoneView({
       >
         <View style={styles.flyingBoneInner}>
           <GoldenBone size={Math.max(34, cellSize * 0.72)} />
-          <Text style={styles.flyingScore}>+50</Text>
+          <Text style={styles.flyingScore}>+{points}</Text>
         </View>
       </Animated.View>
     </View>

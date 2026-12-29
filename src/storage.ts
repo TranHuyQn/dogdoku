@@ -1,4 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { isSpecialLevel } from './game/puzzle';
 
 export interface LevelRecord {
   stars: number;
@@ -18,6 +19,14 @@ export interface ToolInventory {
 /** Trần kho lượt: quà ngày/streak/quảng cáo không tích vô hạn. */
 export const TOOL_CAPS: Record<ToolKind, number> = { hint: 20, mouse: 9, heal: 9 };
 
+/** Một ngày daily đã chơi (đợt 3 mục 10): lịch sử thắng/thua gần đây. */
+export interface DailyRecord {
+  result: 'won' | 'lost';
+  size: number;
+  score: number;
+  timeSec: number;
+}
+
 export interface Progress {
   unlockedLevel: number;
   completed: Record<string, LevelRecord>;
@@ -30,7 +39,30 @@ export interface Progress {
     streak: number;
     bestStreak: number;
     completedKeys: string[];
+    /** Lịch sử daily theo ngày yyyy-mm-dd (đợt 3 mục 10). */
+    history: Record<string, DailyRecord>;
+    /**
+     * Đóng băng streak (đợt 3 mục 10): 1 lần/tháng, tự động dùng khi lỡ đúng
+     * 1 ngày. `usedMonthKey` là tháng (yyyy-mm) của ngày được đóng băng.
+     */
+    freeze: { usedMonthKey: string | null; frozenKeys: string[] };
   };
+  /** Chuỗi thắng liên tiếp (đợt 3 mục 14): màn mới/daily/bàn đặc biệt. */
+  winStreak: { current: number; best: number };
+  /** Độ khó động minh bạch (đợt 3 mục 9). */
+  dynamic: {
+    /** Thua liên tiếp ở màn biên (frontier); >= 2 thì màn kế được giảm nhẹ. */
+    consecutiveLosses: number;
+    /** Ngày mở app gần nhất (yyyy-mm-dd) để phát hiện quay lại sau >= 3 ngày. */
+    lastActiveKey: string | null;
+    /** Bàn khởi động dễ hơn đang chờ dùng ở màn biên. */
+    warmupPending: boolean;
+    warmupDays: number;
+  };
+  /** Bàn Xương Vàng đặc biệt đã bỏ qua (không chặn campaign, mục 9). */
+  special: { skipped: Record<string, boolean> };
+  /** Bộ sưu tập tranh chó theo mảnh (đợt 3 mục 14): 9 tranh × 4 mảnh. */
+  collection: { pieces: number; eventPieceMonthKey: string | null };
   stats: {
     played: number;
     won: number;
@@ -62,7 +94,23 @@ export const DEFAULT_PROGRESS: Progress = {
   hints: 5,
   // Người chơi cũ (chưa có trường tools) nhận sẵn 2 + 2 lượt khi migration.
   tools: { mouse: 2, heal: 2 },
-  daily: { lastCompletedKey: null, streak: 0, bestStreak: 0, completedKeys: [] },
+  daily: {
+    lastCompletedKey: null,
+    streak: 0,
+    bestStreak: 0,
+    completedKeys: [],
+    history: {},
+    freeze: { usedMonthKey: null, frozenKeys: [] },
+  },
+  winStreak: { current: 0, best: 0 },
+  dynamic: {
+    consecutiveLosses: 0,
+    lastActiveKey: null,
+    warmupPending: false,
+    warmupDays: 0,
+  },
+  special: { skipped: {} },
+  collection: { pieces: 0, eventPieceMonthKey: null },
   stats: { played: 0, won: 0, totalTimeSec: 0, bonesCollected: 0, bestScore: 0 },
   // Tự X mặc định TẮT (đợt 1): người chơi học gạch X thủ công/vuốt trước,
   // tiện ích mở khóa ở màn AUTO_X_UNLOCK_LEVEL. Dữ liệu cũ giữ nguyên:
@@ -87,11 +135,42 @@ export async function loadProgress(): Promise<Progress> {
     if (parsed.settings && parsed.settings.sfx === undefined) {
       settings.sfx = settings.sound;
     }
+    const daily = {
+      ...structuredCloneSafe(DEFAULT_PROGRESS.daily),
+      ...(parsed.daily ?? {}),
+      history: { ...(parsed.daily?.history ?? {}) },
+      freeze: {
+        ...DEFAULT_PROGRESS.daily.freeze,
+        ...(parsed.daily?.freeze ?? {}),
+        frozenKeys: [...(parsed.daily?.freeze?.frozenKeys ?? [])],
+      },
+    };
+    // Migration bộ sưu tập (đợt 3 mục 14): người chơi cũ nhận mảnh tương ứng
+    // thành tích đã có — mỗi daily đã thắng và mỗi bàn đặc biệt đã qua 1 mảnh.
+    let collection = {
+      ...DEFAULT_PROGRESS.collection,
+      ...(parsed.collection ?? {}),
+    };
+    if (parsed.collection === undefined) {
+      const specialWon = Object.keys(parsed.completed ?? {}).filter((k) =>
+        isSpecialLevel(Number(k)),
+      ).length;
+      collection = {
+        pieces: Math.min(36, daily.completedKeys.length + specialWon),
+        eventPieceMonthKey: null,
+      };
+    }
     return {
       ...structuredCloneSafe(DEFAULT_PROGRESS),
       ...parsed,
       tools: { ...DEFAULT_PROGRESS.tools, ...(parsed.tools ?? {}) },
-      daily: { ...DEFAULT_PROGRESS.daily, ...(parsed.daily ?? {}) },
+      daily,
+      winStreak: { ...DEFAULT_PROGRESS.winStreak, ...(parsed.winStreak ?? {}) },
+      dynamic: { ...DEFAULT_PROGRESS.dynamic, ...(parsed.dynamic ?? {}) },
+      special: {
+        skipped: { ...(parsed.special?.skipped ?? {}) },
+      },
+      collection,
       stats: { ...DEFAULT_PROGRESS.stats, ...(parsed.stats ?? {}) },
       settings,
       monetization: { ...DEFAULT_PROGRESS.monetization, ...(parsed.monetization ?? {}) },

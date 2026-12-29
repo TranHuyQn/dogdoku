@@ -35,6 +35,8 @@ export const REGION_PALETTES = [
   { light: '#9CC489', base: '#8FBC7A', dark: '#83AE6E', edge: '#8FBC7A', glow: '#E7F1DF' },
   { light: '#8ABEDD', base: '#7FB6D9', dark: '#72A9CC', edge: '#7FB6D9', glow: '#E1EFF7' },
   { light: '#CB8AAD', base: '#C27BA0', dark: '#B56F93', edge: '#C27BA0', glow: '#F4E3EC' },
+  // Màu vùng thứ 10 cho bàn 10×10 (đợt 3): san hô trầm, cùng họ màu trầm dịu.
+  { light: '#D9906F', base: '#CE7E5F', dark: '#BE7052', edge: '#CE7E5F', glow: '#F7E3D8' },
 ] as const;
 
 /** Backwards-compatible flat fills (level select, small accents). */

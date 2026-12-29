@@ -48,16 +48,47 @@ sản phẩm ở `phan-tich-meowdoku.md` (giai đoạn 1).
   `scripts/generate-audio.py` (không tải mạng, không asset game khác),
   phát qua expo-audio. Tắt nhạc/tắt hiệu ứng riêng (toggle âm thanh cũ
   được migration sang cả hai), nhạc tạm dừng khi quảng cáo stub hiện.
-- 60 màn mở khóa tuần tự, cỡ tăng chậm: 4×4 (màn 1–2) → 5×5 (3–5) → 6×6
-  (6–9) → trộn 6–7 → 7–8 → 8–9, 9×9 đầu tiên ở màn 29. Màn 1–10 là seed
-  tuyển chọn kiểu tutorial. Daily puzzle (bàn mới mỗi ngày, cỡ 6–8 theo
-  thứ) + streak + quà công cụ mốc ngày 4 (+2 gợi ý, +1 chuột) và ngày 7
-  (+5 gợi ý, +1 chuột, +1 hồi tim, lặp mỗi 7 ngày).
-- Chơi offline hoàn toàn; tiến trình/thống kê/cài đặt lưu bằng AsyncStorage.
+- Campaign mở khóa tuần tự, cỡ tăng chậm: 4×4 (màn 1–2) → 5×5 (3–5) → 6×6
+  (6–9) → trộn 6–7 → 7–8 → 8–9, 9×9 đầu tiên ở màn 29, 10×10 đầu tiên ở
+  màn 65. Màn 1–10 là seed tuyển chọn kiểu tutorial. **Từ màn 61 campaign
+  vô hạn** theo seed, trộn bàn 8/9/10×10 với độ khó tăng dần; chọn màn hiển
+  thị tiếp tục qua màn biên. **11×11 không dùng trên điện thoại**: bàn ~344px
+  trên máy rộng 360px thì ô 11×11 chỉ ~31px, quá nhỏ để chạm tin cậy —
+  10×10 (~34px/ô) là giới hạn.
+- Độ khó gắn nhãn theo chu kỳ rõ ràng (đợt 3): **KHÓ** từ màn 21 mỗi 5 màn
+  (21, 26, 31…), **SIÊU KHÓ** từ màn 35 mỗi 10 màn (35, 45, 55…), **bàn
+  Xương Vàng đặc biệt** từ màn 33 mỗi 5 màn (33, 38, 43…). Nhãn hiện ở ô
+  chọn màn, nút chơi và subtitle. Điểm logic hiệu chuẩn lại: màn thường bị
+  trần < 95 (tối đa "Vừa") nên không có màn khó không nhãn; màn KHÓ phải đạt
+  95–139 điểm, SIÊU KHÓ từ 140 điểm.
+- **Bàn Xương Vàng đặc biệt**: chỉ **1 tim duy nhất** (không hồi tim/cứu hộ
+  quảng cáo), 5–6 xương trị giá +100/xương, thưởng thắng +250 điểm và quà
+  công cụ theo số xương nhặt được (nền +2 gợi ý/+1 chuột/+1 hồi tim, nhặt
+  từ nửa số xương thêm gợi ý, nhặt đủ thêm chuột + mảnh tranh). Được **bỏ
+  qua bất cứ lúc nào** — không mất chuỗi thắng, không chặn màn tiếp theo;
+  thua bàn đặc biệt cũng vậy.
+- **Độ khó động minh bạch**: thua 2 lần liên tiếp ở màn biên thì màn kế được
+  giảm một bậc (màn thường sinh lại dễ hơn; màn Khó/Siêu khó/Xương Vàng cho
+  sẵn 1 chó đúng) kèm dòng lý do hiển thị; quay lại sau ≥ 3 ngày cũng có bàn
+  khởi động dễ hơn. Không bot xếp hạng, không percent giả.
+- Daily theo tiến trình: người mới 7×7, tiến trình giữa 8×8, kỳ cựu 9×9 và
+  10×10 cuối tuần. **Đóng băng streak 1 lần/tháng** tự động dùng khi lỡ đúng
+  1 ngày (trạng thái hiển thị ở thẻ daily), lịch sử daily 7 ngày gần nhất
+  (thắng/thua, cỡ, điểm), lịch quà chu kỳ 7 ngày rõ ràng (ngày 4: +2 gợi ý
+  +1 chuột; ngày 7: +5 gợi ý +1 chuột +1 hồi tim, lặp mỗi 7 ngày).
+- Giữ chân dài hạn (đợt 3): **chuỗi thắng** hiện tại + kỷ lục; **bộ sưu tập
+  tranh chó** 9 tranh gốc × 4 mảnh (thắng daily/bàn đặc biệt/mảnh sự kiện
+  mùa nhận mảnh, mảnh thừa khi đủ bộ đổi gợi ý); **sự kiện mùa** theo tháng
+  (xuân hoa, hè mũ nắng, thu lá, đông khăn ấm — phụ kiện vẽ gốc phủ lên chó
+  ở màn chính/sưu tập, 1 mảnh sự kiện/tháng).
+- Chơi offline hoàn toàn; tiến trình/thống kê/cài đặt lưu bằng AsyncStorage,
+  migration an toàn: người chơi cũ giữ nguyên tiến trình và nhận mảnh tranh
+  tương ứng daily/bàn đặc biệt đã thắng.
 
 ## Twist: Xương vàng
 
-Một số ô trên bàn có **xương vàng** (1 ô ở bàn 4–5, 2 ô ở 6–7, 3 ô ở 8–9).
+Một số ô trên bàn có **xương vàng** (1 ô ở bàn 4–5, 2 ô ở 6–7, 3 ô ở 8–9,
+4 ô ở 10×10; bàn đặc biệt 5–6 ô trị giá +100/xương).
 Đặt một chú chó **đúng vị trí và kề cạnh** (trên/dưới/trái/phải) ô xương vàng
 sẽ nhặt được xương: **+50 điểm** và xương mờ đi. Xương luôn nằm cạnh ít nhất
 một ô đáp án nên luôn nhặt được khi giải đúng; đặt chó lên chính ô xương là
@@ -68,7 +99,11 @@ Lý do chọn twist này: nhìn thấy ngay trong 30 giây đầu (xương vàng
 bàn + dòng luật màu cam + bộ đếm xương), tạo mục tiêu phụ dễ hiểu bên cạnh
 luật lõi, thưởng cho việc đặt đúng sớm, và **không phá solver** — xương không
 thêm ràng buộc logic nào, nghiệm duy nhất của bàn không đổi. Nó cũng cho điểm
-số một lớp khác biệt để so tài daily mà không cần cơ chế phức tạp.
+số một lớp khác biệt để so tài daily mà không cần cơ chế phức tạp. Đợt 3 giữ
+xương thụ động +50 ở bàn thường nhưng trình diễn mạnh hơn (bay về bộ đếm,
+mỗi xương nối thêm combo, chữ "+50 Xương vàng" bay lên, âm thanh riêng) và
+dồn twist thật vào bàn Xương Vàng đặc biệt 1 tim — không áp luật phạt thứ tự
+gây cảm giác phạt oan.
 
 ## Generator + solver (nghiệm duy nhất)
 
@@ -84,27 +119,31 @@ số một lớp khác biệt để so tài daily mà không cần cơ chế ph�
 4. Chấm độ khó bằng solver logic theo bậc kỹ thuật người chơi thật dùng:
    single → vùng-hàng (pointing/claiming) → khóa tập + giao kề → chuỗi mâu
    thuẫn. Chỉ nhận bàn có nước mở đầu single và giải trọn bằng logic không
-   đoán ở tier của màn (màn 1–5 bậc 1, 6–14 bậc 2, 15–27 bậc 3, 28+ bậc 4);
-   nhãn Dễ/Vừa/Khó/Rất khó theo điểm logic, không chỉ theo cỡ.
+   đoán ở tier của màn (màn 1–5 bậc 1, 6–14 bậc 2, 15–27 bậc 3, 28+ bậc 4;
+   bàn thường 10×10 vô hạn dùng bậc 3 để giữ trần điểm); nhãn Dễ (<50) /
+   Vừa (<95) / Khó (95–139) / Siêu khó (≥140) theo điểm logic, và generator
+   ép điểm vào đúng băng của chu kỳ nhãn (thường <95, KHÓ 95–139, SIÊU KHÓ
+   ≥140, đặc biệt 80–139).
 
 Seed xác định theo màn/ngày nên mọi người chơi thấy cùng một bàn; generator
 tự thử seed kế tiếp nếu một seed không hội tụ, nên luôn trả bàn hợp lệ.
 Puzzle được cache theo màn+seed và màn kế được sinh trước ở nền.
 
-Kiểm chứng (≥100 màn, gồm cả 60 màn campaign thật):
+Kiểm chứng (gồm campaign 1–120 thật, bàn 10×10, relief, daily theo tiến trình):
 
 ```bash
-npm run verify:generator          # mặc định kiểm 180 bàn
+npm run verify:generator          # mặc định kiểm 256 bàn
 npx tsx scripts/verify-generator.ts 200
 ```
 
 Script kiểm độc lập: đúng 1 nghiệm, nghiệm lưu trữ hợp lệ, vùng liên thông,
 xương nhặt được, có nước mở đầu single, giải được bằng logic không đoán ở
-tier tương ứng; in thống kê theo cỡ/tier + % màn campaign có nước mở đầu.
-Kết quả đợt 1 (29/12/2026): 180 bàn, 0 lỗi; campaign 1–60 nước mở đầu
-single 60/60 = 100% (trước đợt 1: 0/60), giải logic 60/60, điểm 27–244,
-9×9 đầu tiên ở màn 29; sinh trung bình ~9ms/màn campaign, tối đa ~98ms/bàn
-ở batch ngẫu nhiên (đo trên VM).
+tier tương ứng, điểm nằm đúng băng nhãn của chu kỳ; in thống kê theo
+cỡ/tier + % màn campaign có nước mở đầu + thời gian sinh.
+Kết quả đợt 3 (29/12/2026, đo trên VM): 256 bàn, 0 lỗi; campaign 1–60 và
+vô hạn 61–120 đều nước mở đầu 60/60, giải logic 60/60; sinh trung bình
+~19ms/màn (1–60) và ~63ms/màn (61–120), tối đa 500ms (màn 66, 10×10 KHÓ) —
+màn kế được sinh trước ở nền nên người chơi không chờ.
 
 ## Chạy thử
 
@@ -118,8 +157,10 @@ npm run export:web   # export bản web tĩnh vào dist/
 
 Ảnh chụp UI thật (export web + Chrome headless) ở `screenshots/`:
 `01-home.png`, `02-gameplay.png`, `03-win.png`, `04-paywall.png`.
-Bản web hỗ trợ deep-link QA: `?screen=game&level=5`, `?screen=win`,
-`?screen=paywall`, `?screen=daily` (chỉ web, dùng để chụp/kiểm tra).
+Bản web hỗ trợ deep-link QA: `?screen=game&level=33&demo=rich` (bàn đặc
+biệt), `?screen=home&demo=rich|freeze`, `?screen=game&level=36&demo=relief`,
+`?screen=win`, `?screen=paywall`, `?screen=daily&demo=rich` (chỉ web, dùng
+để chụp/kiểm tra; hồ sơ demo không ghi đè tiến trình thật khi chỉ xem).
 
 ## Build Android/iOS bằng EAS
 
@@ -188,8 +229,7 @@ Huy đã có sẵn tài khoản Google Play developer và Apple Developer. Còn 
    (Apple) — hiện app không thu thập dữ liệu, nhưng AdMob/RevenueCat sẽ thay
    đổi khai báo này.
 6. Kiểm thử trên thiết bị thật Android + iOS (âm thanh expo-audio, rung,
-   AsyncStorage, hiệu năng bàn 9×9), và cân nhắc thêm màn sau 60 (generator
-   sinh vô hạn theo seed nên mở rộng rất rẻ).
+   AsyncStorage, hiệu năng/chạm bàn 10×10 — ô ~34px trên máy 360px).
 
 ## Cấu trúc project
 
@@ -198,17 +238,22 @@ App.tsx                     điều hướng màn hình + nối tiến trình
 app.json / eas.json         cấu hình Expo + build EAS (com.litevn.dogdoku)
 src/game/puzzle.ts          generator + solver nghiệm duy nhất + daily/level
                             + gợi ý logic/chỉ chỗ/bậc nước đi (đợt 2)
+                            + băng nhãn Khó/Siêu khó/Xương Vàng, vô hạn 61+,
+                            daily theo tiến trình, relief (đợt 3)
+src/retention.ts            đóng băng streak, độ khó động, sưu tập tranh,
+                            sự kiện mùa, lịch quà 7 ngày (đợt 3, logic thuần)
+src/components/Seasonal.tsx phụ kiện mùa vẽ gốc phủ lên chó (đợt 3)
 src/game/scoring.ts         điểm theo bậc, combo, khen, sao (điểm v2)
 src/audio.ts                nhạc/hiệu ứng gốc qua expo-audio (đợt 2)
 assets/audio/               asset âm thanh tổng hợp (scripts/generate-audio.py)
 src/components/Dog.tsx      chó SVG gốc (9 giống/màu), xương vàng, tim
-src/screens/HomeScreen.tsx  màn chính, chọn màn, daily/streak, thống kê, cài đặt
-src/screens/GameScreen.tsx  gameplay: tim, công cụ mốc, combo/khen, undo, thắng/thua
+src/screens/HomeScreen.tsx  màn chính, chọn màn có nhãn, sưu tập/lịch quà/lịch sử daily
+src/screens/GameScreen.tsx  gameplay: tim (1 tim bàn đặc biệt), công cụ, combo, bỏ qua
 src/screens/PaywallScreen.tsx  Premium năm/tháng + Remove Ads mua đứt (stub)
 src/monetization.ts         cấu hình trần quảng cáo + stub AdMob/RevenueCat
 src/storage.ts              AsyncStorage: tiến trình, streak, thống kê, cài đặt
 src/theme.ts                màu vùng + bảng màu chó
-scripts/verify-generator.ts kiểm chứng generator ≥100 màn nghiệm duy nhất
+scripts/verify-generator.ts kiểm chứng generator 256 bàn gồm 61–120 + 10×10
 scripts/generate-audio.py   sinh lại toàn bộ asset âm thanh gốc
 screenshots/                4 ảnh chụp UI thật từ bản export web
 phan-tich-meowdoku.md       báo cáo giai đoạn 1 (bài học sản phẩm)
