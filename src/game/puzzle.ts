@@ -3,10 +3,46 @@
 //   N×N board split into N connected colour regions. Place N dogs so that
 //   every region, every row and every column holds exactly one dog, and no
 //   two dogs touch — not even diagonally.
-// Generator: place a valid solution, grow connected regions around it, then
-// repair uniqueness by reassigning boundary cells that break alternative
-// solutions found by the backtracking solver. Every generated puzzle is
-// verified to have exactly one solution before it is returned.
+//
+// Generator (đợt 1 gameplay, 29/12/2026):
+//   1. Place a valid solution.
+//   2. Grow connected regions around it with a deliberately uneven size
+//      distribution: a few small "anchor" regions (1–3 cells, fewer/smaller
+//      as the tier rises) give the player an obvious opening move, the rest
+//      share the remaining cells unevenly.
+//   3. Repair uniqueness by reassigning boundary cells that break
+//      alternative solutions found by the backtracking solver (anchor caps
+//      are respected so the opening single survives).
+//   4. Grade the board with a logic solver that only uses human techniques
+//      in tiers — 1: single, 2: region↔line pointing/claiming,
+//      3: locked sets + adjacency intersection, 4: contradiction chains.
+//      A board is accepted only if it has an opening single and the logic
+//      solver finishes it without guessing at the tier allowed for the
+//      level. The resulting step profile is the difficulty score/label.
+//
+// Seeds are deterministic per level/day, and generated puzzles are cached
+// by (size, seed, options) so re-renders never regenerate a board.
+
+export type LogicTier = 1 | 2 | 3 | 4;
+
+export interface DifficultyInfo {
+  /** Weighted logic-step score; higher = harder. */
+  score: number;
+  label: string;
+  /** Highest technique tier the logic solver actually needed. */
+  maxTierUsed: number;
+  /** Regions of size 1 at the start = obvious opening moves. */
+  openingSingles: number;
+  singles: number;
+  regionLineSteps: number;
+  lockedSetSteps: number;
+  chainSteps: number;
+  eliminations: number;
+  /** Sum of 1/(singles available) per placement: a narrow forced path scores higher. */
+  choicePressure: number;
+  /** True when the logic solver solved the whole board without guessing. */
+  solvedByLogic: boolean;
+}
 
 export interface Puzzle {
   size: number;
@@ -19,6 +55,22 @@ export interface Puzzle {
    *  be collected by placing that dog correctly. */
   bones: { row: number; col: number }[];
   seed: number;
+  /** Technique tier this board was generated/graded for. */
+  tier: LogicTier;
+  difficulty: DifficultyInfo;
+}
+
+export interface GenerateOptions {
+  /** Highest logic tier allowed when grading/accepting the board. */
+  maxTier?: LogicTier;
+  /** Number of small anchor regions to grow (first one is always size 1). */
+  anchorCount?: number;
+  /** Reject boards the logic solver finishes below this tier (too easy). */
+  minTierUsed?: number;
+  /** Reject boards scoring above this (too hard for the slot). */
+  maxScore?: number;
+  /** Reject boards scoring below this (too easy for the slot). */
+  minScore?: number;
 }
 
 /** Deterministic PRNG (mulberry32) so levels/daily puzzles are stable. */
@@ -69,45 +121,104 @@ function placeSolution(n: number, rand: () => number): number[] | null {
   return bt(0) ? sol : null;
 }
 
-/** Grow N connected regions out of the solution cells, biased to balance sizes. */
-function growRegions(n: number, sol: number[], rand: () => number): number[][] {
+/**
+ * Grow N connected regions out of the solution cells. Anchor regions are
+ * hard-capped at 1–3 cells (the opening footholds); the other regions get
+ * uneven target sizes so the board never looks like N equal blobs.
+ * Region id = row of its solution cell.
+ */
+function growRegions(
+  n: number,
+  sol: number[],
+  rand: () => number,
+  anchorCaps: Map<number, number>,
+): number[][] {
   const reg: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(-1));
   sol.forEach((c, row) => {
     reg[row][c] = row;
   });
   const size = new Array<number>(n).fill(1);
+
+  // Target sizes: anchors take their cap, the rest share what's left unevenly.
+  const target = new Array<number>(n).fill(1);
+  let anchorCells = 0;
+  anchorCaps.forEach((cap, g) => {
+    target[g] = cap;
+    anchorCells += cap;
+  });
+  const others = [...Array(n).keys()].filter((g) => !anchorCaps.has(g));
+  const rest = n * n - anchorCells;
+  if (others.length > 0) {
+    const weights = others.map(() => 0.45 + rand() * 1.15);
+    const wSum = weights.reduce((a, b) => a + b, 0);
+    let assigned = 0;
+    others.forEach((g, i) => {
+      target[g] = Math.max(2, Math.round((rest * weights[i]) / wSum));
+      assigned += target[g];
+    });
+    // Fix rounding drift on the largest region.
+    const biggest = others.reduce((a, b) => (target[a] >= target[b] ? a : b));
+    target[biggest] = Math.max(2, target[biggest] + (rest - assigned));
+  }
+
   let left = n * n - n;
   while (left > 0) {
-    const frontier: { r: number; c: number; neigh: number[] }[] = [];
+    // Candidate (cell, region) pairs on the frontier.
+    const pairs: { r: number; c: number; g: number; w: number }[] = [];
+    let total = 0;
     for (let i = 0; i < n; i++) {
       for (let j = 0; j < n; j++) {
         if (reg[i][j] !== -1) continue;
-        const ns = new Set<number>();
+        const neigh = new Set<number>();
         for (const [di, dj] of DIRS) {
           const a = i + di;
           const b = j + dj;
-          if (a >= 0 && a < n && b >= 0 && b < n && reg[a][b] !== -1) ns.add(reg[a][b]);
+          if (a >= 0 && a < n && b >= 0 && b < n && reg[a][b] !== -1) neigh.add(reg[a][b]);
         }
-        if (ns.size) frontier.push({ r: i, c: j, neigh: [...ns] });
+        for (const g of neigh) {
+          const cap = anchorCaps.get(g);
+          if (cap !== undefined && size[g] >= cap) continue; // anchor full
+          const hunger = Math.max(0, target[g] - size[g]);
+          // Hungry regions grow fast; satisfied ones only mop up leftovers.
+          const w = ((hunger + 0.3) * (hunger + 0.3)) / (1 + size[g] * 0.12);
+          pairs.push({ r: i, c: j, g, w });
+          total += w;
+        }
       }
     }
-    let total = 0;
-    const weights = frontier.map((f) => {
-      const m = Math.min(...f.neigh.map((g) => size[g]));
-      const w = 1 / (m * m);
-      total += w;
-      return w;
-    });
+    if (pairs.length === 0) {
+      // Every frontier cell touches only full anchors (rare pocket): let the
+      // smallest anchor overflow by one. The acceptance check still demands
+      // an opening single, so a board that loses its last anchor is rejected.
+      let placed = false;
+      for (let i = 0; i < n && !placed; i++) {
+        for (let j = 0; j < n && !placed; j++) {
+          if (reg[i][j] !== -1) continue;
+          for (const [di, dj] of DIRS) {
+            const a = i + di;
+            const b = j + dj;
+            if (a >= 0 && a < n && b >= 0 && b < n && reg[a][b] !== -1) {
+              reg[i][j] = reg[a][b];
+              size[reg[a][b]]++;
+              placed = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!placed) break;
+      left--;
+      continue;
+    }
     let x = rand() * total;
     let idx = 0;
-    while (x > weights[idx]) {
-      x -= weights[idx];
+    while (idx < pairs.length - 1 && x > pairs[idx].w) {
+      x -= pairs[idx].w;
       idx++;
     }
-    const f = frontier[idx];
-    const g = f.neigh.reduce((a, b) => (size[a] <= size[b] ? a : b));
-    reg[f.r][f.c] = g;
-    size[g]++;
+    const p = pairs[idx];
+    reg[p.r][p.c] = p.g;
+    size[p.g]++;
     left--;
   }
   return reg;
@@ -207,19 +318,541 @@ export function regionsAreConnected(n: number, reg: number[][]): boolean {
   return true;
 }
 
-function tryGenerate(n: number, rand: () => number): { regions: number[][]; solution: number[] } | null {
-  for (let attempt = 0; attempt < 80; attempt++) {
+// ---------------------------------------------------------------------------
+// Logic solver — human techniques in tiers, used to grade difficulty and to
+// reject boards that would force guessing.
+//   Tier 1 single:            a row/column/region with one candidate left.
+//   Tier 2 region↔line:       a region's candidates all sit in one row/col
+//                             (pointing), or a row/col's candidates all sit
+//                             in one region (claiming).
+//   Tier 3 locked set:        k rows/cols/regions whose candidates touch only
+//                             k columns/rows/regions lock those out for the
+//                             rest; plus adjacency intersection (a cell that
+//                             touches every candidate of a unit is excluded).
+//   Tier 4 chain:             assume a candidate is the dog (or is excluded),
+//                             propagate tiers 1–3; a contradiction proves the
+//                             opposite. One level deep — no recursive guessing.
+// ---------------------------------------------------------------------------
+
+interface LogicState {
+  /** cand[row] = bitmask of candidate columns. */
+  cand: number[];
+  placed: number[]; // row -> col, -1 if none
+  placedCol: boolean[];
+  placedReg: boolean[];
+  contra: boolean;
+}
+
+interface LogicStats {
+  singles: number;
+  regionLineSteps: number;
+  lockedSetSteps: number;
+  chainSteps: number;
+  eliminations: number;
+  /** Sum of 1/(singles available) per placement: a narrow forced path scores higher. */
+  choicePressure: number;
+  maxTierUsed: number;
+}
+
+function regionCellsOf(n: number, regions: number[][]): { r: number; c: number }[][] {
+  const cells: { r: number; c: number }[][] = Array.from({ length: n }, () => []);
+  for (let r = 0; r < n; r++) {
+    for (let c = 0; c < n; c++) cells[regions[r][c]].push({ r, c });
+  }
+  return cells;
+}
+
+class LogicSolver {
+  private readonly regionCells: { r: number; c: number }[][];
+  readonly stats: LogicStats = {
+    singles: 0,
+    regionLineSteps: 0,
+    lockedSetSteps: 0,
+    chainSteps: 0,
+    eliminations: 0,
+    choicePressure: 0,
+    maxTierUsed: 0,
+  };
+
+  constructor(
+    private readonly n: number,
+    private readonly regions: number[][],
+  ) {
+    this.regionCells = regionCellsOf(n, regions);
+  }
+
+  freshState(): LogicState {
+    return {
+      cand: new Array<number>(this.n).fill((1 << this.n) - 1),
+      placed: new Array<number>(this.n).fill(-1),
+      placedCol: new Array<boolean>(this.n).fill(false),
+      placedReg: new Array<boolean>(this.n).fill(false),
+      contra: false,
+    };
+  }
+
+  private clone(st: LogicState): LogicState {
+    return {
+      cand: [...st.cand],
+      placed: [...st.placed],
+      placedCol: [...st.placedCol],
+      placedReg: [...st.placedReg],
+      contra: st.contra,
+    };
+  }
+
+  private isCand(st: LogicState, r: number, c: number): boolean {
+    return (st.cand[r] & (1 << c)) !== 0;
+  }
+
+  /** Eliminate one candidate. Returns true if it changed anything. */
+  private eliminate(st: LogicState, r: number, c: number, count: boolean): boolean {
+    if (!this.isCand(st, r, c)) return false;
+    if (st.placed[r] === c) {
+      st.contra = true;
+      return false;
+    }
+    st.cand[r] &= ~(1 << c);
+    if (count) this.stats.eliminations++;
+    // A unit left with no candidate and no dog is a contradiction.
+    if (st.placed[r] === -1 && st.cand[r] === 0) st.contra = true;
+    if (!st.placedCol[c]) {
+      let any = false;
+      for (let i = 0; i < this.n; i++) if (this.isCand(st, i, c)) { any = true; break; }
+      if (!any) st.contra = true;
+    }
+    const g = this.regions[r][c];
+    if (!st.placedReg[g]) {
+      const any = this.regionCells[g].some((cell) => this.isCand(st, cell.r, cell.c));
+      if (!any) st.contra = true;
+    }
+    return true;
+  }
+
+  private place(st: LogicState, r: number, c: number, count: boolean): void {
+    if (!this.isCand(st, r, c) || st.placed[r] !== -1 || st.placedCol[c]) {
+      st.contra = true;
+      return;
+    }
+    const g = this.regions[r][c];
+    if (st.placedReg[g]) {
+      st.contra = true;
+      return;
+    }
+    st.placed[r] = c;
+    st.placedCol[c] = true;
+    st.placedReg[g] = true;
+    for (let j = 0; j < this.n; j++) if (j !== c) this.eliminate(st, r, j, count);
+    for (let i = 0; i < this.n; i++) if (i !== r) this.eliminate(st, i, c, count);
+    for (const cell of this.regionCells[g]) {
+      if (cell.r !== r || cell.c !== c) this.eliminate(st, cell.r, cell.c, count);
+    }
+    for (let dr = -1; dr <= 1; dr++) {
+      for (let dc = -1; dc <= 1; dc++) {
+        if (dr === 0 && dc === 0) continue;
+        const a = r + dr;
+        const b = c + dc;
+        if (a >= 0 && a < this.n && b >= 0 && b < this.n) this.eliminate(st, a, b, count);
+      }
+    }
+  }
+
+  private candidatesInRow(st: LogicState, r: number): number[] {
+    const out: number[] = [];
+    for (let c = 0; c < this.n; c++) if (this.isCand(st, r, c)) out.push(c);
+    return out;
+  }
+
+  /** Tier 1: place every single (one at a time, rescanning). */
+  private applySingles(st: LogicState, count: boolean): boolean {
+    let progressed = false;
+    for (;;) {
+      if (st.contra) return progressed;
+      let found: { r: number; c: number } | null = null;
+      for (let r = 0; r < this.n && !found; r++) {
+        if (st.placed[r] !== -1) continue;
+        const cs = this.candidatesInRow(st, r);
+        if (cs.length === 1) found = { r, c: cs[0] };
+      }
+      for (let c = 0; c < this.n && !found; c++) {
+        if (st.placedCol[c]) continue;
+        const rows: number[] = [];
+        for (let r = 0; r < this.n; r++) if (this.isCand(st, r, c)) rows.push(r);
+        if (rows.length === 1) found = { r: rows[0], c };
+      }
+      for (let g = 0; g < this.n && !found; g++) {
+        if (st.placedReg[g]) continue;
+        const cs = this.regionCells[g].filter((cell) => this.isCand(st, cell.r, cell.c));
+        if (cs.length === 1) found = cs[0];
+      }
+      if (!found) return progressed;
+      if (count) {
+        const singleCells = new Set<number>();
+        for (let r = 0; r < this.n; r++) {
+          if (st.placed[r] !== -1) continue;
+          const cs = this.candidatesInRow(st, r);
+          if (cs.length === 1) singleCells.add(r * this.n + cs[0]);
+        }
+        for (let c = 0; c < this.n; c++) {
+          if (st.placedCol[c]) continue;
+          const rows: number[] = [];
+          for (let r = 0; r < this.n; r++) if (this.isCand(st, r, c)) rows.push(r);
+          if (rows.length === 1) singleCells.add(rows[0] * this.n + c);
+        }
+        for (let g = 0; g < this.n; g++) {
+          if (st.placedReg[g]) continue;
+          const cs = this.regionCells[g].filter((cell) => this.isCand(st, cell.r, cell.c));
+          if (cs.length === 1) singleCells.add(cs[0].r * this.n + cs[0].c);
+        }
+        this.stats.choicePressure += 1 / Math.max(1, singleCells.size);
+      }
+      this.place(st, found.r, found.c, count);
+      if (count) {
+        this.stats.singles++;
+        this.stats.maxTierUsed = Math.max(this.stats.maxTierUsed, 1);
+      }
+      progressed = true;
+    }
+  }
+
+  /** Tier 2: region↔line pointing/claiming eliminations. */
+  private applyRegionLine(st: LogicState, count: boolean): boolean {
+    let changed = false;
+    const elim = (r: number, c: number) => {
+      if (this.eliminate(st, r, c, count)) changed = true;
+    };
+    for (let g = 0; g < this.n; g++) {
+      if (st.placedReg[g]) continue;
+      const cs = this.regionCells[g].filter((cell) => this.isCand(st, cell.r, cell.c));
+      if (cs.length === 0) continue;
+      const rows = new Set(cs.map((x) => x.r));
+      const cols = new Set(cs.map((x) => x.c));
+      if (rows.size === 1) {
+        const r = cs[0].r;
+        for (let c = 0; c < this.n; c++) if (this.regions[r][c] !== g) elim(r, c);
+      }
+      if (cols.size === 1) {
+        const c = cs[0].c;
+        for (let r = 0; r < this.n; r++) if (this.regions[r][c] !== g) elim(r, c);
+      }
+    }
+    for (let r = 0; r < this.n; r++) {
+      if (st.placed[r] !== -1) continue;
+      const cs = this.candidatesInRow(st, r);
+      const regs = new Set(cs.map((c) => this.regions[r][c]));
+      if (regs.size === 1 && cs.length > 0) {
+        const g = this.regions[r][cs[0]];
+        for (const cell of this.regionCells[g]) if (cell.r !== r) elim(cell.r, cell.c);
+      }
+    }
+    for (let c = 0; c < this.n; c++) {
+      if (st.placedCol[c]) continue;
+      const rows: number[] = [];
+      for (let r = 0; r < this.n; r++) if (this.isCand(st, r, c)) rows.push(r);
+      const regs = new Set(rows.map((r) => this.regions[r][c]));
+      if (regs.size === 1 && rows.length > 0) {
+        const g = this.regions[rows[0]][c];
+        for (const cell of this.regionCells[g]) if (cell.c !== c) elim(cell.r, cell.c);
+      }
+    }
+    if (changed && count) {
+      this.stats.regionLineSteps++;
+      this.stats.maxTierUsed = Math.max(this.stats.maxTierUsed, 2);
+    }
+    return changed;
+  }
+
+  /** Tier 3a: locked sets between two unit types (rows/cols/regions). */
+  private applyLockedSets(st: LogicState, count: boolean): boolean {
+    let changed = false;
+    const elim = (r: number, c: number) => {
+      if (this.eliminate(st, r, c, count)) changed = true;
+    };
+    type UnitType = 'row' | 'col' | 'region';
+    const unitCells = (type: UnitType, id: number): { r: number; c: number }[] => {
+      if (type === 'row') return [...Array(this.n).keys()].map((c) => ({ r: id, c }));
+      if (type === 'col') return [...Array(this.n).keys()].map((r) => ({ r, c: id }));
+      return this.regionCells[id];
+    };
+    const unitPlaced = (type: UnitType, id: number): boolean =>
+      type === 'row' ? st.placed[id] !== -1 : type === 'col' ? st.placedCol[id] : st.placedReg[id];
+    const otherId = (type: UnitType, r: number, c: number): number =>
+      type === 'row' ? r : type === 'col' ? c : this.regions[r][c];
+
+    const types: UnitType[] = ['row', 'col', 'region'];
+    for (const aType of types) {
+      for (const bType of types) {
+        if (aType === bType) continue;
+        const open = [...Array(this.n).keys()].filter((id) => !unitPlaced(aType, id));
+        // Candidate other-ids per open unit.
+        const othersOf = new Map<number, Set<number>>();
+        for (const id of open) {
+          const s = new Set<number>();
+          for (const cell of unitCells(aType, id)) {
+            if (this.isCand(st, cell.r, cell.c)) s.add(otherId(bType, cell.r, cell.c));
+          }
+          othersOf.set(id, s);
+        }
+        for (let k = 2; k <= Math.min(4, open.length - 1); k++) {
+          const subset: number[] = [];
+          const visit = (start: number): void => {
+            if (subset.length === k) {
+              const union = new Set<number>();
+              subset.forEach((id) => othersOf.get(id)!.forEach((x) => union.add(x)));
+              if (union.size !== k) return;
+              const inSubset = new Set(subset);
+              for (const id of open) {
+                if (inSubset.has(id)) continue;
+                for (const cell of unitCells(aType, id)) {
+                  if (union.has(otherId(bType, cell.r, cell.c))) elim(cell.r, cell.c);
+                }
+              }
+              return;
+            }
+            for (let i = start; i < open.length; i++) {
+              subset.push(open[i]);
+              visit(i + 1);
+              subset.pop();
+            }
+          };
+          visit(0);
+        }
+      }
+    }
+    if (changed && count) {
+      this.stats.lockedSetSteps++;
+      this.stats.maxTierUsed = Math.max(this.stats.maxTierUsed, 3);
+    }
+    return changed;
+  }
+
+  /** Tier 3b: a cell touching every candidate of a unit cannot hold a dog. */
+  private applyAdjacencyIntersection(st: LogicState, count: boolean): boolean {
+    let changed = false;
+    const units: { r: number; c: number }[][] = [];
+    for (let r = 0; r < this.n; r++) {
+      if (st.placed[r] === -1) units.push(this.candidatesInRow(st, r).map((c) => ({ r, c })));
+    }
+    for (let c = 0; c < this.n; c++) {
+      if (st.placedCol[c]) continue;
+      const cells: { r: number; c: number }[] = [];
+      for (let r = 0; r < this.n; r++) if (this.isCand(st, r, c)) cells.push({ r, c });
+      units.push(cells);
+    }
+    for (let g = 0; g < this.n; g++) {
+      if (!st.placedReg[g]) {
+        units.push(this.regionCells[g].filter((cell) => this.isCand(st, cell.r, cell.c)));
+      }
+    }
+    for (const cands of units) {
+      if (cands.length < 2) continue;
+      const candSet = new Set(cands.map((x) => x.r * this.n + x.c));
+      // Cells adjacent to the first candidate, kept only if adjacent to all.
+      let common: Set<number> | null = null;
+      for (const cell of cands) {
+        const neigh = new Set<number>();
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            const a = cell.r + dr;
+            const b = cell.c + dc;
+            if (a >= 0 && a < this.n && b >= 0 && b < this.n) neigh.add(a * this.n + b);
+          }
+        }
+        common = common === null ? neigh : new Set<number>([...common].filter((x: number) => neigh.has(x)));
+        if (common.size === 0) break;
+      }
+      if (!common) continue;
+      for (const key of common) {
+        if (candSet.has(key)) continue;
+        const r = Math.floor(key / this.n);
+        const c = key % this.n;
+        if (this.eliminate(st, r, c, count)) changed = true;
+      }
+    }
+    if (changed && count) {
+      this.stats.lockedSetSteps++;
+      this.stats.maxTierUsed = Math.max(this.stats.maxTierUsed, 3);
+    }
+    return changed;
+  }
+
+  /** Tier 4: contradiction chains, one assumption deep over tiers 1–3. */
+  private applyChain(st: LogicState, count: boolean): boolean {
+    // Probe candidates in the most constrained units first.
+    const probes: { r: number; c: number; unitSize: number }[] = [];
+    for (let r = 0; r < this.n; r++) {
+      if (st.placed[r] !== -1) continue;
+      const cs = this.candidatesInRow(st, r);
+      cs.forEach((c) => probes.push({ r, c, unitSize: cs.length }));
+    }
+    probes.sort((a, b) => a.unitSize - b.unitSize);
+
+    for (const p of probes) {
+      if (!this.isCand(st, p.r, p.c)) continue;
+      const trial = this.clone(st);
+      this.place(trial, p.r, p.c, false);
+      this.propagate(trial, 3, false);
+      if (trial.contra) {
+        this.eliminate(st, p.r, p.c, count);
+        if (count) {
+          this.stats.chainSteps++;
+          this.stats.maxTierUsed = Math.max(this.stats.maxTierUsed, 4);
+        }
+        return true;
+      }
+    }
+    for (const p of probes) {
+      if (!this.isCand(st, p.r, p.c)) continue;
+      const trial = this.clone(st);
+      this.eliminate(trial, p.r, p.c, false);
+      this.propagate(trial, 3, false);
+      if (trial.contra) {
+        this.place(st, p.r, p.c, count);
+        if (count) {
+          this.stats.chainSteps++;
+          this.stats.singles++;
+          this.stats.maxTierUsed = Math.max(this.stats.maxTierUsed, 4);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Propagate techniques up to maxTier until no progress. */
+  propagate(st: LogicState, maxTier: LogicTier, count: boolean): void {
+    for (;;) {
+      if (st.contra) return;
+      if (this.applySingles(st, count)) continue;
+      if (maxTier >= 2 && this.applyRegionLine(st, count)) continue;
+      if (maxTier >= 3 && this.applyLockedSets(st, count)) continue;
+      if (maxTier >= 3 && this.applyAdjacencyIntersection(st, count)) continue;
+      if (maxTier >= 4 && this.applyChain(st, count)) continue;
+      return;
+    }
+  }
+
+  run(maxTier: LogicTier): { solved: boolean; placed: number[] } {
+    const st = this.freshState();
+    this.propagate(st, maxTier, true);
+    const solved = !st.contra && st.placed.every((c) => c !== -1);
+    return { solved, placed: st.placed };
+  }
+}
+
+export function labelForScore(score: number): string {
+  if (score < 46) return 'Dễ';
+  if (score < 70) return 'Vừa';
+  if (score < 112) return 'Khó';
+  return 'Rất khó';
+}
+
+/** Grade a board with the logic solver (no guessing allowed). */
+export function analyzePuzzle(
+  size: number,
+  regions: number[][],
+  maxTier: LogicTier = 4,
+): DifficultyInfo {
+  const regionSizes = new Array<number>(size).fill(0);
+  regions.forEach((row) => row.forEach((g) => regionSizes[g]++));
+  const openingSingles = regionSizes.filter((s) => s === 1).length;
+  const solver = new LogicSolver(size, regions);
+  const { solved } = solver.run(maxTier);
+  const s = solver.stats;
+  // Region-size profile: bigger average regions hide the dog better.
+  const profile =
+    regionSizes.reduce((acc, sz) => acc + Math.log2(Math.max(1, sz)), 0) / size;
+  const score = Math.round(
+    size * 2 +
+      s.singles +
+      s.regionLineSteps * 6 +
+      s.lockedSetSteps * 12 +
+      s.chainSteps * 24 +
+      s.choicePressure * 4 +
+      profile * 8 -
+      openingSingles * 2,
+  );
+  return {
+    score,
+    label: labelForScore(score),
+    maxTierUsed: s.maxTierUsed,
+    openingSingles,
+    singles: s.singles,
+    regionLineSteps: s.regionLineSteps,
+    lockedSetSteps: s.lockedSetSteps,
+    chainSteps: s.chainSteps,
+    eliminations: s.eliminations,
+    choicePressure: Math.round(s.choicePressure * 100) / 100,
+    solvedByLogic: solved,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Generation with acceptance grading
+// ---------------------------------------------------------------------------
+
+function defaultTierForSize(n: number): LogicTier {
+  if (n <= 6) return 2;
+  if (n <= 8) return 3;
+  return 4;
+}
+
+function defaultAnchorCount(n: number, tier: LogicTier): number {
+  if (tier === 1) return Math.max(2, Math.ceil(n / 2));
+  if (tier === 2) return Math.max(2, Math.round(n / 3));
+  if (tier === 3) return 2;
+  return 1;
+}
+
+/** Anchor caps by tier: first anchor is always a size-1 opening single. */
+function anchorCapsFor(count: number, tier: LogicTier): number[] {
+  const patterns: Record<LogicTier, number[]> = {
+    1: [1, 1, 2, 1, 2, 3],
+    2: [1, 2, 3, 2, 3],
+    3: [1, 2, 3],
+    4: [1, 3, 2],
+  };
+  return Array.from({ length: count }, (_, i) => patterns[tier][i % patterns[tier].length]);
+}
+
+interface BuiltBoard {
+  regions: number[][];
+  solution: number[];
+  difficulty: DifficultyInfo;
+}
+
+function tryGenerate(
+  n: number,
+  rand: () => number,
+  tier: LogicTier,
+  anchorCount: number,
+  opts: GenerateOptions,
+): BuiltBoard | null {
+  const caps = anchorCapsFor(anchorCount, tier);
+  for (let attempt = 0; attempt < 160; attempt++) {
     const sol = placeSolution(n, rand);
     if (!sol) continue;
-    const reg = growRegions(n, sol, rand);
+    const anchorRows = shuffled([...Array(n).keys()], rand).slice(0, anchorCount);
+    const anchorCaps = new Map<number, number>();
+    anchorRows.forEach((row, i) => anchorCaps.set(row, caps[i]));
+    const reg = growRegions(n, sol, rand, anchorCaps);
+    const size = new Array<number>(n).fill(0);
+    reg.forEach((row) => row.forEach((g) => size[g]++));
+
+    let unique = false;
     for (let iter = 0; iter < 400; iter++) {
       const alts = solve(n, reg, { cap: 1, exclude: sol });
-      if (alts.length === 0) return { regions: reg, solution: sol };
+      if (alts.length === 0) {
+        unique = true;
+        break;
+      }
       const alt = alts[0];
       // Break this alternative: move one of its dog cells into a neighbouring
       // region. The alternative uses every region once, so reassigning the
       // cell always invalidates it; the intended solution is untouched
-      // because the cell is not an intended dog cell.
+      // because the cell is not an intended dog cell. Anchor caps are
+      // respected so the opening single is not grown away.
       const rows = shuffled(
         [...Array(n).keys()].filter((i) => alt[i] !== sol[i]),
         rand,
@@ -235,8 +868,12 @@ function tryGenerate(n: number, rand: () => number): { regions: number[][]; solu
           if (a >= 0 && a < n && b >= 0 && b < n && reg[a][b] !== g) neigh.add(reg[a][b]);
         }
         for (const h of shuffled([...neigh], rand)) {
+          const cap = anchorCaps.get(h);
+          if (cap !== undefined && size[h] >= cap) continue;
           if (regionStaysConnected(n, reg, g, row, c)) {
             reg[row][c] = h;
+            size[g]--;
+            size[h]++;
             done = true;
             break;
           }
@@ -245,6 +882,15 @@ function tryGenerate(n: number, rand: () => number): { regions: number[][]; solu
       }
       if (!done) break; // stuck: regrow from scratch
     }
+    if (!unique) continue;
+
+    const difficulty = analyzePuzzle(n, reg, tier);
+    if (difficulty.openingSingles < 1) continue; // no obvious first move
+    if (!difficulty.solvedByLogic) continue; // would force guessing
+    if (opts.minTierUsed !== undefined && difficulty.maxTierUsed < opts.minTierUsed) continue;
+    if (opts.maxScore !== undefined && difficulty.score > opts.maxScore) continue;
+    if (opts.minScore !== undefined && difficulty.score < opts.minScore) continue;
+    return { regions: reg, solution: sol, difficulty };
   }
   return null;
 }
@@ -266,50 +912,145 @@ function placeBones(n: number, sol: number[], rand: () => number): { row: number
   return shuffled(candidates, rand).slice(0, want);
 }
 
+const puzzleCache = new Map<string, Puzzle>();
+
 /**
  * Generate a puzzle of the given size from a seed. Deterministic: the same
- * (size, seed) always yields the same puzzle. If a seed fails to converge,
- * the next seed is tried internally so this always returns a valid,
- * unique-solution puzzle.
+ * (size, seed, options) always yields the same puzzle, and results are
+ * cached so re-renders never regenerate. If a seed fails to produce an
+ * acceptable board, the next seed is tried internally.
  */
-export function generatePuzzle(size: number, seed: number): Puzzle {
+export function generatePuzzle(size: number, seed: number, opts: GenerateOptions = {}): Puzzle {
+  const tier = opts.maxTier ?? defaultTierForSize(size);
+  const anchorCount = opts.anchorCount ?? defaultAnchorCount(size, tier);
+  // Daily/random boards get a score ceiling too, so no single day spikes.
+  const effectiveOpts: GenerateOptions = {
+    ...opts,
+    maxScore: opts.maxScore ?? (size >= 9 ? 280 : size === 8 ? 200 : size === 7 ? 140 : undefined),
+  };
+  const cacheKey = [
+    size,
+    seed >>> 0,
+    tier,
+    anchorCount,
+    effectiveOpts.minTierUsed ?? '',
+    effectiveOpts.minScore ?? '',
+    effectiveOpts.maxScore ?? '',
+  ].join(':');
+  const cached = puzzleCache.get(cacheKey);
+  if (cached) return cached;
+
   let s = seed >>> 0;
   for (;;) {
     const rand = mulberry32(s);
-    const built = tryGenerate(size, rand);
+    const built = tryGenerate(size, rand, tier, anchorCount, effectiveOpts);
     if (built) {
       const bones = placeBones(size, built.solution, rand);
-      return { size, regions: built.regions, solution: built.solution, bones, seed: s };
+      const puzzle: Puzzle = {
+        size,
+        regions: built.regions,
+        solution: built.solution,
+        bones,
+        seed: s,
+        tier,
+        difficulty: built.difficulty,
+      };
+      puzzleCache.set(cacheKey, puzzle);
+      return puzzle;
     }
     s = (s + 1) >>> 0;
   }
 }
 
-/** Board size progression: 4→5→6→7 fast onboarding, then 7/8/9 mix. */
+// ---------------------------------------------------------------------------
+// Campaign progression — size grows slowly (9×9 first appears at level 29),
+// technique tier rises in bands, anchors shrink as the tier rises.
+// ---------------------------------------------------------------------------
+
+/** Board size progression: slow onboarding, 9×9 only from ~level 29. */
 export function sizeForLevel(level: number): number {
-  if (level <= 1) return 4;
-  if (level === 2) return 5;
-  if (level === 3) return 6;
-  if (level === 4) return 7;
-  const pattern = [7, 8, 7, 8, 9, 8, 7, 9];
-  return pattern[(level - 5) % pattern.length];
+  if (level <= 2) return 4;
+  if (level <= 5) return 5;
+  if (level <= 9) return 6;
+  if (level <= 14) return [7, 6, 7, 7, 7][level - 10];
+  if (level <= 20) return [7, 8, 7, 8, 7, 8][level - 15];
+  if (level <= 27) return [8, 7, 8, 8, 7, 8, 8][level - 21];
+  const pattern = [8, 9, 8, 9, 9, 8, 9, 8];
+  return pattern[(level - 28) % pattern.length];
 }
 
-export function difficultyForLevel(level: number): string {
-  const n = sizeForLevel(level);
-  if (n <= 5) return 'Dễ';
-  if (n === 6) return 'Vừa';
-  if (n === 7) return level <= 8 ? 'Vừa' : 'Khó';
-  if (n === 8) return 'Khó';
-  return 'Rất khó';
+/** Highest logic technique a level may demand. */
+export function tierForLevel(level: number): LogicTier {
+  if (level <= 5) return 1;
+  if (level <= 14) return 2;
+  if (level <= 27) return 3;
+  return 4;
 }
+
+function anchorCountForLevel(level: number): number {
+  if (level <= 2) return 2;
+  if (level <= 9) return 3;
+  if (level <= 27) return 2;
+  if (level <= 40) return 2;
+  return 1;
+}
+
+function optionsForLevel(level: number): GenerateOptions {
+  const opts: GenerateOptions = {
+    maxTier: tierForLevel(level),
+    anchorCount: anchorCountForLevel(level),
+  };
+  // Later bands must actually use deeper techniques, not just allow them,
+  // and score caps keep a single board from spiking far above its band.
+  if (level >= 9) opts.minTierUsed = 2;
+  if (level >= 28) opts.minTierUsed = 3;
+  if (level <= 27) opts.maxScore = 115;
+  else if (level <= 44) opts.maxScore = 185;
+  else opts.maxScore = 265;
+  return opts;
+}
+
+/**
+ * Levels 1–10 are curated tutorial boards: seeds searched and verified
+ * offline (opening single obvious, difficulty score rising gently).
+ * Filled in from the seed search; falls back to the formula seed if absent.
+ */
+const CURATED_SEEDS: Record<number, number> = {
+  1: 1001668, // score 27, 2 opening singles, tier 1
+  2: 1100043, // score 29, 2 opening singles, tier 1
+  3: 1202044, // score 34, 2 opening singles, tier 1
+  4: 1300160, // score 37, 2 opening singles, tier 1
+  5: 1402679, // score 40, 2 opening singles, tier 1
+  6: 1500980, // score 43, 2 opening singles, tier 1
+  7: 1600465, // score 46, 2 opening singles, tier 1
+  8: 1700135, // score 49, 2 opening singles, tier 1
+  9: 1800952, // score 54, 2 opening singles, needs tier 2
+  10: 1902768, // score 58, 2 opening singles, needs tier 2
+};
 
 export function seedForLevel(level: number): number {
-  return (level * 7919 + 104729) >>> 0;
+  return (CURATED_SEEDS[level] ?? level * 7919 + 104729) >>> 0;
 }
 
 export function puzzleForLevel(level: number): Puzzle {
-  return generatePuzzle(sizeForLevel(level), seedForLevel(level));
+  return generatePuzzle(sizeForLevel(level), seedForLevel(level), optionsForLevel(level));
+}
+
+/** Difficulty label from the board's logic score (cached generation). */
+export function difficultyForLevel(level: number): string {
+  return puzzleForLevel(level).difficulty.label;
+}
+
+/** Generate the next level's board in the background so "next" is instant. */
+export function prefetchLevel(level: number): void {
+  if (level < 1 || level > 60) return;
+  setTimeout(() => {
+    try {
+      puzzleForLevel(level);
+    } catch {
+      // Prefetch is best-effort only.
+    }
+  }, 60);
 }
 
 /** Daily puzzle: same for everyone on a given local date, size 6–8 by weekday. */

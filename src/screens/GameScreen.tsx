@@ -3,8 +3,8 @@ import {
   ActivityIndicator,
   Animated,
   Easing,
+  PanResponder,
   Platform,
-  Pressable,
   ScrollView,
   StyleSheet,
   Text,
@@ -22,6 +22,7 @@ import {
   ChunkyButton,
   Entrance,
   IdleBob,
+  LockIcon,
   SparkleIcon,
   StarIcon,
 } from '../components/ui';
@@ -43,6 +44,9 @@ interface Props {
   hints: number;
   premium: boolean;
   settings: { sound: boolean; haptics: boolean; autoX: boolean };
+  /** Tự X là tiện ích mở khóa ở mốc màn (đợt 1 mục 6). */
+  autoXUnlocked: boolean;
+  autoXUnlockLevel: number;
   /** Screenshot/demo helpers (web only): pre-place some correct dogs / show win. */
   demoPrefillDogs?: number;
   demoWin?: boolean;
@@ -54,7 +58,7 @@ interface Props {
   onNext?: () => void;
 }
 
-type CellState = 0 | 1 | 2; // empty, X, dog
+type CellState = 0 | 1 | 2 | 3; // empty, X, dog, red X (đặt sai, vĩnh viễn trong màn)
 
 interface Snapshot {
   cells: CellState[][];
@@ -78,13 +82,13 @@ export default function GameScreen(props: Props) {
   const [measuredWidth, setMeasuredWidth] = useState(0);
   useEffect(() => {
     if (Platform.OS !== 'web' || typeof window === 'undefined') return;
-    const sync = () => setMeasuredWidth(window.innerWidth - 24);
+    const sync = () => setMeasuredWidth(window.innerWidth - 16);
     sync();
     window.addEventListener('resize', sync);
     return () => window.removeEventListener('resize', sync);
   }, []);
-  const availableBoardWidth = Math.min(measuredWidth || Math.min(width - 24, 360), 520);
-  const boardSize = Math.max(240, availableBoardWidth - 16);
+  const availableBoardWidth = Math.min(measuredWidth || Math.min(width - 16, 560), 560);
+  const boardSize = Math.max(240, availableBoardWidth - 8);
   const cellSize = boardSize / n;
 
   const emptyBoard = useCallback(
@@ -100,15 +104,61 @@ export default function GameScreen(props: Props) {
   const [elapsed, setElapsed] = useState(0);
   const [status, setStatus] = useState<'playing' | 'won' | 'lost'>('playing');
   const [toast, setToast] = useState<string | null>(null);
-  const [wrongCell, setWrongCell] = useState<string | null>(null);
   const [adBusy, setAdBusy] = useState<string | null>(null);
   const [doubled, setDoubled] = useState(false);
   const [lastTouched, setLastTouched] = useState<string | null>(null);
-  const [hoverCell, setHoverCell] = useState<string | null>(null);
+  const [pressedCell, setPressedCell] = useState<string | null>(null);
+  const [boardActive, setBoardActive] = useState(false);
   const [flyingBones, setFlyingBones] = useState<FlyingBone[]>([]);
   const [boardNonce, setBoardNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const history = useRef<Snapshot[]>([]);
+  // Gương đồng bộ cho gesture handler (tránh closure cũ khi vuốt nhanh).
+  const cellsRef = useRef(cells);
+  const lockedRef = useRef(locked);
+  const heartsRef = useRef(hearts);
+  const scoreRef = useRef(score);
+  const bonesRef = useRef(bonesGot);
+  const statusRef = useRef(status);
+  const lastTapRef = useRef<{ cell: string; time: number } | null>(null);
+  const boneWarnedRef = useRef<Set<string>>(new Set());
+  const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  interface GestureState {
+    startR: number;
+    startC: number;
+    mode: 'pending' | 'painting';
+    axis: 'h' | 'v' | null;
+    paintTo: 0 | 1 | null;
+    lastIndex: number;
+    doubleTap: boolean;
+    longPressed: boolean;
+    historyPushed: boolean;
+  }
+  const gestureRef = useRef<GestureState | null>(null);
+  const setCellsBoth = useCallback((draft: CellState[][]) => {
+    cellsRef.current = draft;
+    setCells(draft);
+  }, []);
+  const setLockedBoth = useCallback((next: Set<string>) => {
+    lockedRef.current = next;
+    setLocked(next);
+  }, []);
+  const setHeartsBoth = useCallback((next: number) => {
+    heartsRef.current = next;
+    setHearts(next);
+  }, []);
+  const setScoreBoth = useCallback((next: number) => {
+    scoreRef.current = next;
+    setScore(next);
+  }, []);
+  const setBonesBoth = useCallback((next: Set<string>) => {
+    bonesRef.current = next;
+    setBonesGot(next);
+  }, []);
+  const setStatusBoth = useCallback((next: 'playing' | 'won' | 'lost') => {
+    statusRef.current = next;
+    setStatus(next);
+  }, []);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const winReported = useRef(false);
   const previousBones = useRef<Set<string> | null>(null);
@@ -142,10 +192,11 @@ export default function GameScreen(props: Props) {
   }, []);
 
   useEffect(() => {
-    if (status !== 'playing') return;
+    // Đồng hồ dừng khi mở cài đặt hoặc quảng cáo stub (đợt 1 mục 13).
+    if (status !== 'playing' || settingsOpen || adBusy) return;
     const t = setInterval(() => setElapsed((e) => e + 1), 1000);
     return () => clearInterval(t);
-  }, [status]);
+  }, [status, settingsOpen, adBusy]);
 
   // Presentation-only: newly collected bones sparkle and fly to the counter.
   useEffect(() => {
@@ -206,13 +257,13 @@ export default function GameScreen(props: Props) {
 
   const pushHistory = useCallback(() => {
     history.current.push({
-      cells: cells.map((row) => [...row]),
-      locked: [...locked],
-      score,
-      bones: [...bonesGot],
+      cells: cellsRef.current.map((row) => [...row]),
+      locked: [...lockedRef.current],
+      score: scoreRef.current,
+      bones: [...bonesRef.current],
     });
     if (history.current.length > 80) history.current.shift();
-  }, [cells, locked, score, bonesGot]);
+  }, []);
 
   /** Apply a correct dog at (r,c) onto a draft board; returns score gained. */
   const applyCorrectDog = useCallback(
@@ -237,7 +288,7 @@ export default function GameScreen(props: Props) {
             const excluded =
               i === r || j === c || puzzle.regions[i][j] === region ||
               (Math.abs(i - r) <= 1 && Math.abs(j - c) <= 1);
-            if (excluded && draft[i][j] === 0 && !boneSet.has(key(i, j))) draft[i][j] = 1;
+            if (excluded && draft[i][j] === 0) draft[i][j] = 1; // kể cả ô xương: hiện X mờ dưới xương
           }
         }
       }
@@ -251,8 +302,8 @@ export default function GameScreen(props: Props) {
       if (lockedCount < n) return false;
       const timeBonus = Math.max(0, n * 60 - elapsed) * 2;
       const total = finalScore + heartsNow * 30 + timeBonus;
-      setScore(total);
-      setStatus('won');
+      setScoreBoth(total);
+      setStatusBoth('won');
       buzz('success');
       if (!winReported.current) {
         winReported.current = true;
@@ -266,7 +317,7 @@ export default function GameScreen(props: Props) {
       }
       return true;
     },
-    [n, elapsed, buzz, props],
+    [n, elapsed, buzz, props, setScoreBoth, setStatusBoth],
   );
 
   // Demo/screenshot prefill (only used via web query params).
@@ -283,87 +334,269 @@ export default function GameScreen(props: Props) {
       lock.add(key(r, c));
     }
     if (!props.demoWin && n > 4) {
-      // A couple of manual X marks for a lived-in board.
-      draft[n - 1][0] = draft[n - 1][0] === 0 ? 1 : draft[n - 1][0];
-      draft[n - 2][n - 1] = draft[n - 2][n - 1] === 0 ? 1 : draft[n - 2][n - 1];
+      // Manual X marks, a faint X under an uncollected bone, and one red X
+      // from a wrong placement — the đợt 1 states, for screenshots/QA.
+      const markX = (r: number, c: number) => {
+        if (draft[r][c] === 0 && puzzle.solution[r] !== c) draft[r][c] = 1;
+      };
+      markX(n - 1, 0);
+      markX(n - 2, n - 1);
+      markX(n - 1, n - 1);
+      markX(0, n - 1);
+      for (const b of puzzle.bones) {
+        if (!bonesDraft.has(key(b.row, b.col)) && draft[b.row][b.col] === 0) {
+          draft[b.row][b.col] = 1;
+          break;
+        }
+      }
+      outer: for (let r = n - 1; r >= 0; r--) {
+        for (let c = 0; c < n; c++) {
+          if (draft[r][c] === 0 && puzzle.solution[r] !== c && !boneSet.has(key(r, c))) {
+            draft[r][c] = 3;
+            break outer;
+          }
+        }
+      }
+      setHeartsBoth(2);
     }
-    setCells(draft);
-    setLocked(lock);
-    setBonesGot(bonesDraft);
+    setCellsBoth(draft);
+    setLockedBoth(lock);
+    setBonesBoth(bonesDraft);
     setElapsed(props.demoWin ? 74 : 38);
     if (props.demoWin) {
       const total = gained + 3 * 30 + Math.max(0, n * 60 - 74) * 2;
-      setScore(total);
-      setStatus('won');
+      setScoreBoth(total);
+      setStatusBoth('won');
     } else {
-      setScore(gained);
+      setScoreBoth(gained);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const onCellPress = (r: number, c: number) => {
-    if (status !== 'playing' || adBusy) return;
-    const k = key(r, c);
-    setLastTouched(k);
-    if (locked.has(k)) {
-      showToast('Chú chó này đã đúng vị trí rồi!');
-      return;
-    }
-    const cur = cells[r][c];
-    pushHistory();
-    if (cur === 0) {
-      const draft = cells.map((row) => [...row]);
-      draft[r][c] = 1;
-      setCells(draft);
-      buzz('light');
-    } else if (cur === 1) {
-      // Place a dog.
+  /** Đặt chó tại (r,c): đúng thì khóa, sai thì ô thành X đỏ vĩnh viễn + mất tim. */
+  const placeDog = useCallback(
+    (r: number, c: number) => {
+      const k = key(r, c);
+      if (lockedRef.current.has(k)) {
+        showToast('Chú chó này đã đúng vị trí rồi!');
+        return;
+      }
+      if (cellsRef.current[r][c] === 3) {
+        showToast('Ô này đã đặt sai — X đỏ giữ nguyên trong màn.');
+        return;
+      }
+      // Ô xương: lần đầu chỉ cảnh báo nhẹ, không mất tim (đợt 1 mục 6).
+      if (boneSet.has(k) && !boneWarnedRef.current.has(k)) {
+        boneWarnedRef.current.add(k);
+        buzz('light');
+        showToast('Xương vàng không phải chỗ của chó — đặt chó kề bên để nhặt xương.');
+        return;
+      }
       if (puzzle.solution[r] === c) {
-        const draft = cells.map((row) => [...row]);
-        const bonesDraft = new Set(bonesGot);
+        const draft = cellsRef.current.map((row) => [...row]);
+        const bonesDraft = new Set(bonesRef.current);
         const gained = applyCorrectDog(draft, r, c, bonesDraft);
-        const newLocked = new Set(locked);
+        const newLocked = new Set(lockedRef.current);
         newLocked.add(k);
-        const newScore = score + gained;
-        setCells(draft);
-        setLocked(newLocked);
-        setBonesGot(bonesDraft);
-        setScore(newScore);
-        setWrongCell(null);
+        const newScore = scoreRef.current + gained;
+        setCellsBoth(draft);
+        setLockedBoth(newLocked);
+        setBonesBoth(bonesDraft);
+        setScoreBoth(newScore);
         buzz('success');
         if (gained > 10) showToast(`Nhặt xương vàng! +${gained - 10} điểm`);
-        finishIfWon(newLocked.size, newScore, bonesDraft.size, hearts);
+        finishIfWon(newLocked.size, newScore, bonesDraft.size, heartsRef.current);
       } else {
-        const draft = cells.map((row) => [...row]);
-        draft[r][c] = 2;
-        setCells(draft);
-        setWrongCell(k);
-        const h = hearts - 1;
-        setHearts(h);
+        const draft = cellsRef.current.map((row) => [...row]);
+        draft[r][c] = 3; // chó sai biến mất, X đỏ ở lại, không xóa được
+        setCellsBoth(draft);
+        const h = heartsRef.current - 1;
+        setHeartsBoth(h);
         buzz('error');
         if (h <= 0) {
-          setStatus('lost');
+          setStatusBoth('lost');
         } else {
-          showToast(`Sai rồi! Còn ${h} tim. Chó không được chạm nhau, kể cả chéo.`);
+          showToast(
+            boneSet.has(k)
+              ? `Chưa đúng vị trí — chó đứng kề xương để nhặt. Còn ${h} tim.`
+              : `Chưa đúng vị trí. Còn ${h} tim.`,
+          );
         }
       }
-    } else {
-      const draft = cells.map((row) => [...row]);
-      draft[r][c] = 0;
-      setCells(draft);
-      if (wrongCell === k) setWrongCell(null);
-      buzz('light');
-    }
-  };
+    },
+    [
+      applyCorrectDog,
+      boneSet,
+      buzz,
+      finishIfWon,
+      puzzle.solution,
+      setBonesBoth,
+      setCellsBoth,
+      setHeartsBoth,
+      setLockedBoth,
+      setScoreBoth,
+      setStatusBoth,
+      showToast,
+    ],
+  );
+
+  // Thao tác đợt 1 mục 2: chạm 1 lần bật/tắt X (áp dụng ngay khi chạm đầu),
+  // chạm đúp trong ~0,35s hoặc chạm giữ lâu đặt chó, vuốt sơn X hàng loạt
+  // theo trạng thái ô bắt đầu, khóa trục vuốt + chống vuốt chéo nhầm.
+  // Responder phải ỔN ĐỊNH qua các lần render (tạo lại giữa chừng sẽ đứt
+  // gesture vuốt), nên mọi dependency đi qua refs.
+  const gestureDeps = useRef({ cellSize, n, adBusy, buzz, showToast, placeDog, pushHistory });
+  gestureDeps.current = { cellSize, n, adBusy, buzz, showToast, placeDog, pushHistory };
+  const panResponder = useRef(
+    PanResponder.create({
+    onStartShouldSetPanResponder: () =>
+      statusRef.current === 'playing' && !gestureDeps.current.adBusy,
+    onMoveShouldSetPanResponder: () =>
+      statusRef.current === 'playing' && !gestureDeps.current.adBusy,
+    onPanResponderGrant: (e) => {
+      const { locationX, locationY } = e.nativeEvent;
+      const c = Math.floor(locationX / gestureDeps.current.cellSize);
+      const r = Math.floor(locationY / gestureDeps.current.cellSize);
+      if (r < 0 || r >= gestureDeps.current.n || c < 0 || c >= gestureDeps.current.n) return;
+      const k = key(r, c);
+      setBoardActive(true);
+      setPressedCell(k);
+      setLastTouched(k);
+      gestureDeps.current.buzz('light'); // phản hồi rung tức thì khi chạm đầu
+      const now = Date.now();
+      const doubleTap =
+        lastTapRef.current?.cell === k && now - lastTapRef.current.time <= 350;
+      const startState = cellsRef.current[r][c];
+      const gesture = {
+        startR: r,
+        startC: c,
+        mode: 'pending' as const,
+        axis: null,
+        paintTo: startState === 0 ? (1 as const) : startState === 1 ? (0 as const) : null,
+        lastIndex: 0,
+        doubleTap,
+        longPressed: false,
+        historyPushed: false,
+      };
+      gestureRef.current = gesture;
+      if (lockedRef.current.has(k)) {
+        gestureDeps.current.showToast('Chú chó này đã đúng vị trí rồi!');
+        return;
+      }
+      if (startState === 3) {
+        gestureDeps.current.showToast('Ô này đã đặt sai — X đỏ giữ nguyên trong màn.');
+        return;
+      }
+      if (!doubleTap) {
+        // Chạm đầu: bật/tắt X ngay (chạm đúp sẽ ghi đè bằng chó khi thả tay).
+        gestureDeps.current.pushHistory();
+        gesture.historyPushed = true;
+        const draft = cellsRef.current.map((row) => [...row]);
+        draft[r][c] = startState === 0 ? 1 : 0;
+        setCellsBoth(draft);
+      }
+      if (longPressTimer.current) clearTimeout(longPressTimer.current);
+      longPressTimer.current = setTimeout(() => {
+        const g = gestureRef.current;
+        if (!g || g.mode !== 'pending' || g.longPressed) return;
+        g.longPressed = true;
+        lastTapRef.current = null;
+        if (!g.historyPushed) {
+          gestureDeps.current.pushHistory();
+          g.historyPushed = true;
+        }
+        gestureDeps.current.placeDog(g.startR, g.startC);
+      }, 480);
+    },
+    onPanResponderMove: (_e, gs) => {
+      const g = gestureRef.current;
+      if (!g || g.longPressed) return;
+      const dist = Math.hypot(gs.dx, gs.dy);
+      if (g.mode === 'pending') {
+        if (dist < Math.max(10, gestureDeps.current.cellSize * 0.32)) return;
+        // Chống vuốt chéo nhầm: chưa khóa trục khi hướng còn mơ hồ.
+        if (Math.abs(gs.dx) > Math.abs(gs.dy) * 1.35) g.axis = 'h';
+        else if (Math.abs(gs.dy) > Math.abs(gs.dx) * 1.35) g.axis = 'v';
+        else if (dist > gestureDeps.current.cellSize * 0.85) g.axis = Math.abs(gs.dx) >= Math.abs(gs.dy) ? 'h' : 'v';
+        else return;
+        g.mode = 'painting';
+        g.lastIndex = g.axis === 'h' ? g.startC : g.startR;
+        lastTapRef.current = null;
+        if (longPressTimer.current) clearTimeout(longPressTimer.current);
+      }
+      if (g.paintTo === null || !g.axis) return;
+      const rawIndex =
+        g.axis === 'h'
+          ? g.startC + Math.round(gs.dx / gestureDeps.current.cellSize)
+          : g.startR + Math.round(gs.dy / gestureDeps.current.cellSize);
+      const index = Math.max(0, Math.min(gestureDeps.current.n - 1, rawIndex));
+      if (index === g.lastIndex) return;
+      const step = index > g.lastIndex ? 1 : -1;
+      const draft = cellsRef.current.map((row) => [...row]);
+      let changed = false;
+      for (let i = g.lastIndex + step; ; i += step) {
+        const r = g.axis === 'h' ? g.startR : i;
+        const c = g.axis === 'h' ? i : g.startC;
+        setLastTouched(key(r, c));
+        setPressedCell(key(r, c));
+        if (draft[r][c] === 0 && g.paintTo === 1) {
+          draft[r][c] = 1;
+          changed = true;
+        } else if (draft[r][c] === 1 && g.paintTo === 0) {
+          draft[r][c] = 0;
+          changed = true;
+        }
+        if (i === index) break;
+      }
+      g.lastIndex = index;
+      if (changed) {
+        if (!g.historyPushed) {
+          gestureDeps.current.pushHistory();
+          g.historyPushed = true;
+        }
+        setCellsBoth(draft);
+        gestureDeps.current.buzz('light');
+      }
+    },
+    onPanResponderRelease: () => {
+      const g = gestureRef.current;
+      gestureRef.current = null;
+      if (longPressTimer.current) clearTimeout(longPressTimer.current);
+      setPressedCell(null);
+      setBoardActive(false);
+      if (!g || g.longPressed || g.mode === 'painting') {
+        lastTapRef.current = null;
+        return;
+      }
+      if (g.doubleTap) {
+        lastTapRef.current = null;
+        if (!g.historyPushed) gestureDeps.current.pushHistory();
+        gestureDeps.current.placeDog(g.startR, g.startC);
+      } else {
+        lastTapRef.current = { cell: key(g.startR, g.startC), time: Date.now() };
+      }
+    },
+    onPanResponderTerminate: () => {
+      gestureRef.current = null;
+      if (longPressTimer.current) clearTimeout(longPressTimer.current);
+      setPressedCell(null);
+      setBoardActive(false);
+      lastTapRef.current = null;
+    },
+    }),
+  ).current;
 
   const onUndo = () => {
     const snap = history.current.pop();
     if (!snap || status !== 'playing') return;
-    setCells(snap.cells);
-    setLocked(new Set(snap.locked));
-    setScore(snap.score);
-    setBonesGot(new Set(snap.bones));
-    setWrongCell(null);
+    // X đỏ là thông tin đã trả bằng tim: hoàn tác không xóa được, tim không hoàn.
+    const restored = snap.cells.map((row, r) =>
+      row.map((cell, c) => (cellsRef.current[r][c] === 3 ? (3 as CellState) : cell)),
+    );
+    setCellsBoth(restored);
+    setLockedBoth(new Set(snap.locked));
+    setScoreBoth(snap.score);
+    setBonesBoth(new Set(snap.bones));
     buzz('light');
   };
 
@@ -379,10 +612,10 @@ export default function GameScreen(props: Props) {
     const newLocked = new Set(locked);
     newLocked.add(key(row, c));
     const newScore = score + gained;
-    setCells(draft);
-    setLocked(newLocked);
-    setBonesGot(bonesDraft);
-    setScore(newScore);
+    setCellsBoth(draft);
+    setLockedBoth(newLocked);
+    setBonesBoth(bonesDraft);
+    setScoreBoth(newScore);
     showToast('Gợi ý: một chú chó đã về đúng nhà!');
     finishIfWon(newLocked.size, newScore, bonesDraft.size, hearts);
   }, [puzzle.solution, locked, cells, bonesGot, score, hearts, pushHistory, applyCorrectDog, finishIfWon, showToast]);
@@ -401,16 +634,18 @@ export default function GameScreen(props: Props) {
   };
 
   const restart = () => {
-    setCells(emptyBoard());
-    setLocked(new Set());
-    setHearts(3);
-    setScore(0);
-    setBonesGot(new Set());
+    setCellsBoth(emptyBoard());
+    setLockedBoth(new Set());
+    setHeartsBoth(3);
+    setScoreBoth(0);
+    setBonesBoth(new Set());
     setElapsed(0);
-    setStatus('playing');
-    setWrongCell(null);
+    setStatusBoth('playing');
     setDoubled(false);
     setLastTouched(null);
+    setPressedCell(null);
+    lastTapRef.current = null;
+    boneWarnedRef.current = new Set();
     setFlyingBones([]);
     setBoardNonce((x) => x + 1);
     history.current = [];
@@ -419,8 +654,8 @@ export default function GameScreen(props: Props) {
 
   const revive = async () => {
     if (props.premium) {
-      setHearts(AD_CONFIG.reviveHearts);
-      setStatus('playing');
+      setHeartsBoth(AD_CONFIG.reviveHearts);
+      setStatusBoth('playing');
       showToast('Premium: cứu hộ miễn phí!');
       return;
     }
@@ -428,8 +663,8 @@ export default function GameScreen(props: Props) {
     const ok = await showRewardedAdStub('revive');
     setAdBusy(null);
     if (ok) {
-      setHearts(AD_CONFIG.reviveHearts);
-      setStatus('playing');
+      setHeartsBoth(AD_CONFIG.reviveHearts);
+      setStatusBoth('playing');
       showToast(`Đã nhận thêm ${AD_CONFIG.reviveHearts} tim!`);
     }
   };
@@ -440,7 +675,7 @@ export default function GameScreen(props: Props) {
     const ok = await showRewardedAdStub('double-score');
     setAdBusy(null);
     if (ok) {
-      setScore((s) => s * 2);
+      setScoreBoth(scoreRef.current * 2);
       setDoubled(true);
     }
   };
@@ -474,8 +709,9 @@ export default function GameScreen(props: Props) {
       <ScrollView
         style={styles.screen}
         contentContainerStyle={styles.content}
-        onLayout={(e) => setMeasuredWidth(e.nativeEvent.layout.width - 24)}
+        onLayout={(e) => setMeasuredWidth(e.nativeEvent.layout.width - 16)}
         showsVerticalScrollIndicator={false}
+        scrollEnabled={!boardActive}
       >
         <Entrance style={styles.fullWidth}>
           <View style={styles.header}>
@@ -576,16 +812,19 @@ export default function GameScreen(props: Props) {
               <GoldenBone size={21} />
               <Text style={styles.boneRuleText}>Chó cạnh xương vàng: +50 điểm</Text>
             </View>
+            <Text style={styles.tutorialText}>
+              Chạm: đánh dấu X • Chạm đúp hoặc giữ lâu: đặt chó • Vuốt: gạch X hàng loạt
+            </Text>
             {props.isTutorial && (
               <Text style={styles.tutorialText}>
-                Chạm 1 lần để đánh dấu X, chạm nữa để đặt chó, chạm nữa để xóa.
+                Mẹo mở đầu: vùng màu chỉ có 1 ô chắc chắn là chỗ của một chú chó.
               </Text>
             )}
           </View>
         </Entrance>
 
         <Entrance delay={160}>
-          <View style={[styles.boardFrame, { width: boardSize + 16 }]}>
+          <View style={[styles.boardFrame, { width: boardSize + 8 }]}>
             <View style={styles.progressRow}>
               {Array.from({ length: n }, (_, region) => (
                 <View key={region} style={styles.progressItem}>
@@ -603,7 +842,10 @@ export default function GameScreen(props: Props) {
                 </View>
               ))}
             </View>
-            <View style={[styles.board, { width: boardSize, height: boardSize }]}>
+            <View
+              style={[styles.board, { width: boardSize, height: boardSize }]}
+              {...panResponder.panHandlers}
+            >
               {cells.map((rowArr, r) => (
                 <View key={r} style={styles.boardRow}>
                   {rowArr.map((cell, c) => {
@@ -617,20 +859,10 @@ export default function GameScreen(props: Props) {
                         cell={cell}
                         isBone={boneSet.has(k)}
                         boneCollected={bonesGot.has(k)}
-                        wrong={wrongCell === k}
                         selected={lastTouched === k}
-                        hover={hoverCell === k}
+                        pressed={pressedCell === k}
                         celebrate={status === 'won'}
                         entranceDelay={(r + c) * 24}
-                        boundary={{
-                          top: r === 0 || puzzle.regions[r - 1][c] !== region,
-                          left: c === 0 || puzzle.regions[r][c - 1] !== region,
-                          bottom: r === n - 1 || puzzle.regions[r + 1][c] !== region,
-                          right: c === n - 1 || puzzle.regions[r][c + 1] !== region,
-                        }}
-                        onPress={() => onCellPress(r, c)}
-                        onHoverIn={() => setHoverCell(k)}
-                        onHoverOut={() => setHoverCell((cur) => (cur === k ? null : cur))}
                       />
                     );
                   })}
@@ -663,10 +895,24 @@ export default function GameScreen(props: Props) {
             <ToolButton label="Hoàn tác" onPress={onUndo} icon={<UndoIcon />} />
             <ToolButton label="Chơi lại" onPress={restart} icon={<RestartIcon />} />
             <ToolButton
-              label={props.settings.autoX ? 'Tự X: Bật' : 'Tự X: Tắt'}
-              active={props.settings.autoX}
-              onPress={props.onToggleAutoX}
-              icon={<AutoXIcon active={props.settings.autoX} />}
+              label={
+                !props.autoXUnlocked
+                  ? `Tự X • Màn ${props.autoXUnlockLevel}`
+                  : props.settings.autoX
+                    ? 'Tự X: Bật'
+                    : 'Tự X: Tắt'
+              }
+              active={props.autoXUnlocked && props.settings.autoX}
+              locked={!props.autoXUnlocked}
+              onPress={
+                props.autoXUnlocked
+                  ? props.onToggleAutoX
+                  : () =>
+                      showToast(
+                        `Tự đánh dấu X mở khóa ở màn ${props.autoXUnlockLevel} — vuốt để gạch X nhé!`,
+                      )
+              }
+              icon={<AutoXIcon active={props.autoXUnlocked && props.settings.autoX} />}
             />
           </View>
         </Entrance>
@@ -681,25 +927,41 @@ export default function GameScreen(props: Props) {
                 <View style={{ flex: 1 }}>
                   <Text style={styles.settingsLabel}>Tự đánh dấu X</Text>
                   <Text style={styles.settingsHint}>
-                    Tự gạch các ô bị loại trừ quanh chú chó đúng.
+                    {props.autoXUnlocked
+                      ? 'Tự gạch các ô bị loại trừ quanh chú chó đúng.'
+                      : `Tiện ích mở khóa khi tới màn ${props.autoXUnlockLevel}. Trước đó vuốt để gạch X hàng loạt.`}
                   </Text>
                 </View>
                 <AnimatedPressable
-                  onPress={props.onToggleAutoX}
+                  onPress={
+                    props.autoXUnlocked
+                      ? props.onToggleAutoX
+                      : () =>
+                          showToast(
+                            `Tự đánh dấu X mở khóa ở màn ${props.autoXUnlockLevel}.`,
+                          )
+                  }
                   style={[
                     styles.togglePill,
-                    props.settings.autoX && styles.togglePillActive,
+                    props.autoXUnlocked && props.settings.autoX && styles.togglePillActive,
                   ]}
                   innerStyle={styles.togglePillInner}
                   accessibilityLabel="Bật hoặc tắt tự đánh dấu X"
                 >
+                  {!props.autoXUnlocked && <LockIcon size={15} />}
                   <Text
                     style={[
                       styles.togglePillText,
-                      props.settings.autoX && styles.togglePillTextActive,
+                      props.autoXUnlocked &&
+                        props.settings.autoX &&
+                        styles.togglePillTextActive,
                     ]}
                   >
-                    {props.settings.autoX ? 'Bật' : 'Tắt'}
+                    {!props.autoXUnlocked
+                      ? `Màn ${props.autoXUnlockLevel}`
+                      : props.settings.autoX
+                        ? 'Bật'
+                        : 'Tắt'}
                   </Text>
                 </AnimatedPressable>
               </View>
@@ -887,12 +1149,14 @@ function ToolButton({
   icon,
   badge,
   active = false,
+  locked = false,
   onPress,
 }: {
   label: string;
   icon: React.ReactNode;
   badge?: string;
   active?: boolean;
+  locked?: boolean;
   onPress: () => void;
 }) {
   return (
@@ -907,6 +1171,11 @@ function ToolButton({
         {badge !== undefined && (
           <View style={styles.toolBadge}>
             <Text style={styles.toolBadgeText}>{badge}</Text>
+          </View>
+        )}
+        {locked && (
+          <View style={styles.toolLockBadge}>
+            <LockIcon size={14} />
           </View>
         )}
       </AnimatedPressable>
@@ -993,22 +1262,19 @@ interface BoardCellProps {
   cell: CellState;
   isBone: boolean;
   boneCollected: boolean;
-  wrong: boolean;
   selected: boolean;
-  hover: boolean;
+  pressed: boolean;
   celebrate: boolean;
   entranceDelay: number;
-  boundary: { top: boolean; left: boolean; bottom: boolean; right: boolean };
-  onPress: () => void;
-  onHoverIn: () => void;
-  onHoverOut: () => void;
 }
 
-function BoardCell(props: BoardCellProps) {
+// Memo: đồng hồ tick mỗi giây không render lại cả bàn (đợt 1 mục 13).
+const BoardCell = React.memo(function BoardCell(props: BoardCellProps) {
   const palette = REGION_PALETTES[props.region % REGION_PALETTES.length];
   const entrance = useRef(new Animated.Value(0)).current;
   const press = useRef(new Animated.Value(0)).current;
   const shake = useRef(new Animated.Value(0)).current;
+  const wrong = props.cell === 3;
 
   useEffect(() => {
     Animated.spring(entrance, {
@@ -1023,7 +1289,7 @@ function BoardCell(props: BoardCellProps) {
   }, []);
 
   useEffect(() => {
-    if (!props.wrong) return;
+    if (!wrong) return;
     shake.setValue(0);
     Animated.sequence([
       Animated.timing(shake, { toValue: 1, duration: 55, useNativeDriver: true }),
@@ -1032,28 +1298,23 @@ function BoardCell(props: BoardCellProps) {
       Animated.timing(shake, { toValue: -0.45, duration: 60, useNativeDriver: true }),
       Animated.spring(shake, { toValue: 0, speed: 28, bounciness: 8, useNativeDriver: true }),
     ]).start();
-  }, [props.wrong, shake]);
+  }, [wrong, shake]);
 
-  const animatePress = (toValue: number) => {
+  useEffect(() => {
     Animated.spring(press, {
-      toValue,
+      toValue: props.pressed ? 1 : 0,
       speed: 46,
-      bounciness: toValue === 0 ? 10 : 2,
+      bounciness: props.pressed ? 2 : 10,
       useNativeDriver: true,
     }).start();
-  };
+  }, [props.pressed, press]);
 
   const radius = Math.max(6, props.size * 0.16);
-  const highlighted = props.selected || props.hover;
+  const highlighted = props.selected || props.pressed;
 
   return (
-    <Pressable
-      onPress={props.onPress}
-      onPressIn={() => animatePress(1)}
-      onPressOut={() => animatePress(0)}
-      onHoverIn={props.onHoverIn}
-      onHoverOut={props.onHoverOut}
-      style={{ width: props.size, height: props.size, padding: Math.max(2, props.size * 0.04) }}
+    <View
+      style={{ width: props.size, height: props.size, padding: Math.max(1.5, props.size * 0.03) }}
     >
       <Animated.View
         style={[
@@ -1073,38 +1334,34 @@ function BoardCell(props: BoardCellProps) {
         ]}
       >
         {highlighted && <View style={[styles.tileSelection, { borderRadius: radius }]} />}
-        {props.wrong && <View style={[styles.tileWrong, { borderRadius: radius }]} />}
+        {wrong && <View style={[styles.tileWrong, { borderRadius: radius }]} />}
 
+        {props.cell === 1 && (
+          <XMark size={props.size * 0.5} faint={props.isBone} />
+        )}
+        {wrong && <XMark size={props.size * 0.58} red />}
         {props.isBone && props.cell !== 2 && (
           <BoneMarker size={props.size * 0.66} collected={props.boneCollected} />
         )}
-        {props.cell === 1 && <XMark size={props.size * 0.5} />}
         {props.cell === 2 && (
-          <DogPop celebrate={props.celebrate} wrong={props.wrong}>
-            <View
-              style={
-                props.wrong
-                  ? [
-                      styles.wrongRing,
-                      {
-                        width: props.size * 0.92,
-                        height: props.size * 0.92,
-                        borderRadius: props.size * 0.46,
-                      },
-                    ]
-                  : undefined
-              }
-            >
-              <Dog variant={props.region} size={props.size * 0.84} />
-            </View>
+          <DogPop celebrate={props.celebrate} wrong={false}>
+            <Dog variant={props.region} size={props.size * 0.84} />
           </DogPop>
         )}
       </Animated.View>
-    </Pressable>
+    </View>
   );
-}
+});
 
-function XMark({ size }: { size: number }) {
+function XMark({
+  size,
+  faint = false,
+  red = false,
+}: {
+  size: number;
+  faint?: boolean;
+  red?: boolean;
+}) {
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.spring(v, { toValue: 1, speed: 34, bounciness: 9, useNativeDriver: true }).start();
@@ -1112,7 +1369,11 @@ function XMark({ size }: { size: number }) {
   return (
     <Animated.View
       style={{
-        opacity: v,
+        position: 'absolute',
+        opacity: v.interpolate({
+          inputRange: [0, 1],
+          outputRange: [0, faint ? 0.45 : 1],
+        }),
         transform: [
           { scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.35, 1] }) },
           { rotate: v.interpolate({ inputRange: [0, 1], outputRange: ['-18deg', '0deg'] }) },
@@ -1120,7 +1381,12 @@ function XMark({ size }: { size: number }) {
       }}
     >
       <Svg width={size} height={size} viewBox="0 0 100 100">
-        <Path d="M25 25 L75 75 M75 25 L25 75" stroke="#FFFFFF" strokeWidth="14" strokeLinecap="round" />
+        <Path
+          d="M25 25 L75 75 M75 25 L25 75"
+          stroke={red ? COLORS.red : '#FFFFFF'}
+          strokeWidth={red ? 17 : 14}
+          strokeLinecap="round"
+        />
       </Svg>
     </Animated.View>
   );
@@ -1446,7 +1712,7 @@ const styles = StyleSheet.create({
   root: { flex: 1, backgroundColor: COLORS.bg },
   screen: { flex: 1, backgroundColor: 'transparent' },
   content: {
-    paddingHorizontal: 16,
+    paddingHorizontal: 8,
     paddingTop: 18,
     paddingBottom: 44,
     alignItems: 'center',
@@ -1587,7 +1853,7 @@ const styles = StyleSheet.create({
   boardFrame: {
     marginTop: 14,
     borderRadius: 26,
-    padding: 8,
+    padding: 4,
     backgroundColor: COLORS.card,
     borderWidth: 1,
     borderColor: COLORS.border,
@@ -1723,6 +1989,19 @@ const styles = StyleSheet.create({
     borderColor: COLORS.bg,
   },
   toolBadgeText: { color: '#FFFFFF', fontSize: 13, fontWeight: '800', lineHeight: 16 },
+  toolLockBadge: {
+    position: 'absolute',
+    top: -5,
+    right: -4,
+    width: 25,
+    height: 25,
+    borderRadius: 999,
+    alignItems: 'center',
+    justifyContent: 'center',
+    backgroundColor: '#F4EDE4',
+    borderWidth: 2,
+    borderColor: COLORS.bg,
+  },
   toolLabel: { fontSize: 13, fontWeight: '700', color: COLORS.ink, textAlign: 'center' },
   ghostBtn: {
     minHeight: 50,
@@ -1802,7 +2081,14 @@ const styles = StyleSheet.create({
     borderColor: COLORS.border,
   },
   togglePillActive: { backgroundColor: '#DDEADF', borderColor: '#B9D2BE' },
-  togglePillInner: { alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16, paddingVertical: 9 },
+  togglePillInner: {
+    flexDirection: 'row',
+    gap: 5,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 16,
+    paddingVertical: 9,
+  },
   togglePillText: { fontSize: 14, fontWeight: '800', color: COLORS.muted },
   togglePillTextActive: { color: COLORS.greenDark },
 });

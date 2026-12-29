@@ -11,13 +11,18 @@ sản phẩm ở `phan-tich-meowdoku.md` (giai đoạn 1).
 - Bàn N×N chia thành N vùng màu liên thông. Đặt N chú chó sao cho mỗi vùng màu,
   mỗi hàng và mỗi cột có đúng 1 chú, và không hai chú nào chạm nhau — kể cả
   chạm chéo.
-- Chạm ô luân phiên: trống → X (đánh dấu loại trừ, miễn phí) → chó → trống.
-  Đặt chó sai mất 1 tim (3 tim/màn); hết tim có thể xem quảng cáo thưởng
-  (stub) để nhận thêm 2 tim chơi tiếp, hoặc chơi lại.
-- Có gợi ý (đặt sẵn một chú chó đúng), hoàn tác (undo), chơi lại, tự đánh dấu X
-  quanh chó đúng (bật/tắt — dạy luật chạm chéo cho người mới).
-- 60 màn mở khóa tuần tự: 4×4 → 5×5 → 6×6 → 7×7 ở 4 màn đầu, sau đó trộn
-  7×7/8×8/9×9 độ khó tăng dần. Daily puzzle (bàn mới mỗi ngày, cỡ 6–8 theo
+- Thao tác (đợt 1, 29/12/2026): chạm 1 lần bật/tắt X (miễn phí), chạm đúp
+  (cửa sổ ~0,35 giây) hoặc chạm giữ lâu để đặt chó, vuốt để sơn X hàng loạt
+  theo trạng thái ô bắt đầu (khóa trục vuốt, chống vuốt chéo nhầm).
+  Đặt chó sai: chó biến mất, ô thành X đỏ vĩnh viễn trong màn, mất 1 tim
+  (3 tim/màn); hết tim có thể xem quảng cáo thưởng (stub) để nhận thêm
+  2 tim chơi tiếp, hoặc chơi lại.
+- Có gợi ý (đặt sẵn một chú chó đúng), hoàn tác (undo — không xóa X đỏ,
+  không hoàn tim), chơi lại. Tự đánh dấu X quanh chó đúng là tiện ích
+  mặc định tắt, mở khóa khi tới màn 15 (trước mốc nút hiện khóa kèm mốc mở).
+- 60 màn mở khóa tuần tự, cỡ tăng chậm: 4×4 (màn 1–2) → 5×5 (3–5) → 6×6
+  (6–9) → trộn 6–7 → 7–8 → 8–9, 9×9 đầu tiên ở màn 29. Màn 1–10 là seed
+  tuyển chọn kiểu tutorial. Daily puzzle (bàn mới mỗi ngày, cỡ 6–8 theo
   thứ) + streak + quà gợi ý mốc ngày 4 (+2) và ngày 7 (+5, lặp mỗi 7 ngày).
 - Chơi offline hoàn toàn; tiến trình/thống kê/cài đặt lưu bằng AsyncStorage.
 
@@ -27,7 +32,8 @@ Một số ô trên bàn có **xương vàng** (1 ô ở bàn 4–5, 2 ô ở 6�
 Đặt một chú chó **đúng vị trí và kề cạnh** (trên/dưới/trái/phải) ô xương vàng
 sẽ nhặt được xương: **+50 điểm** và xương mờ đi. Xương luôn nằm cạnh ít nhất
 một ô đáp án nên luôn nhặt được khi giải đúng; đặt chó lên chính ô xương là
-đặt sai (mất tim).
+đặt sai — lần đầu trong màn chỉ cảnh báo nhẹ không mất tim, lần sau mất tim
+như thường. Ô xương bị loại trừ vẫn hiện X mờ dưới xương.
 
 Lý do chọn twist này: nhìn thấy ngay trong 30 giây đầu (xương vàng nổi trên
 bàn + dòng luật màu cam + bộ đếm xương), tạo mục tiêu phụ dễ hiểu bên cạnh
@@ -40,13 +46,21 @@ số một lớp khác biệt để so tài daily mà không cần cơ chế ph�
 `src/game/puzzle.ts`:
 
 1. Đặt ngẫu nhiên một nghiệm hợp lệ (1 chó/hàng/cột, không chạm nhau).
-2. "Mọc" N vùng màu liên thông từ các ô nghiệm, cân bằng kích thước vùng.
+2. "Mọc" N vùng màu liên thông từ các ô nghiệm với kích thước cố ý lệch:
+   vài vùng điểm tựa 1–3 ô (ít dần theo tier, vùng đầu luôn 1 ô) cho nước
+   mở đầu hiển nhiên, các vùng còn lại chia phần dư không đều.
 3. Solver backtracking bitmask tìm nghiệm phụ; nếu có, chuyển một ô chó của
-   nghiệm phụ sang vùng kề (giữ liên thông, không đụng nghiệm gốc) để phá nó.
-   Lặp đến khi solver chứng minh chỉ còn đúng 1 nghiệm.
+   nghiệm phụ sang vùng kề (giữ liên thông, không đụng nghiệm gốc, tôn
+   trọng trần vùng điểm tựa) để phá nó. Lặp đến khi chỉ còn đúng 1 nghiệm.
+4. Chấm độ khó bằng solver logic theo bậc kỹ thuật người chơi thật dùng:
+   single → vùng-hàng (pointing/claiming) → khóa tập + giao kề → chuỗi mâu
+   thuẫn. Chỉ nhận bàn có nước mở đầu single và giải trọn bằng logic không
+   đoán ở tier của màn (màn 1–5 bậc 1, 6–14 bậc 2, 15–27 bậc 3, 28+ bậc 4);
+   nhãn Dễ/Vừa/Khó/Rất khó theo điểm logic, không chỉ theo cỡ.
 
 Seed xác định theo màn/ngày nên mọi người chơi thấy cùng một bàn; generator
 tự thử seed kế tiếp nếu một seed không hội tụ, nên luôn trả bàn hợp lệ.
+Puzzle được cache theo màn+seed và màn kế được sinh trước ở nền.
 
 Kiểm chứng (≥100 màn, gồm cả 60 màn campaign thật):
 
@@ -55,10 +69,13 @@ npm run verify:generator          # mặc định kiểm 180 bàn
 npx tsx scripts/verify-generator.ts 200
 ```
 
-Kết quả lần chạy gần nhất (28/12/2026): 180 bàn, 0 lỗi — 4×4: 21 bàn,
-5×5: 21, 6×6: 21, 7×7: 42, 8×8: 41, 9×9: 34; thời gian sinh trung bình
-0,8–140ms/bàn (9×9 chậm nhất, max ~0,5s), tổng ~10,6s. Script kiểm độc lập:
-đúng 1 nghiệm, nghiệm lưu trữ hợp lệ, vùng liên thông, xương nhặt được.
+Script kiểm độc lập: đúng 1 nghiệm, nghiệm lưu trữ hợp lệ, vùng liên thông,
+xương nhặt được, có nước mở đầu single, giải được bằng logic không đoán ở
+tier tương ứng; in thống kê theo cỡ/tier + % màn campaign có nước mở đầu.
+Kết quả đợt 1 (29/12/2026): 180 bàn, 0 lỗi; campaign 1–60 nước mở đầu
+single 60/60 = 100% (trước đợt 1: 0/60), giải logic 60/60, điểm 27–244,
+9×9 đầu tiên ở màn 29; sinh trung bình ~9ms/màn campaign, tối đa ~98ms/bàn
+ở batch ngẫu nhiên (đo trên VM).
 
 ## Chạy thử
 

@@ -4,14 +4,16 @@ import { StatusBar } from 'expo-status-bar';
 import HomeScreen, { TOTAL_LEVELS } from './src/screens/HomeScreen';
 import GameScreen, { WinResult } from './src/screens/GameScreen';
 import PaywallScreen from './src/screens/PaywallScreen';
+import { dailyPuzzle, dateKey, prefetchLevel, puzzleForLevel } from './src/game/puzzle';
 import {
-  dailyPuzzle,
-  dateKey,
-  difficultyForLevel,
-  puzzleForLevel,
-  sizeForLevel,
-} from './src/game/puzzle';
-import { DEFAULT_PROGRESS, loadProgress, saveProgress, streakGift, Progress } from './src/storage';
+  AUTO_X_UNLOCK_LEVEL,
+  DEFAULT_PROGRESS,
+  isAutoXUnlocked,
+  loadProgress,
+  saveProgress,
+  streakGift,
+  Progress,
+} from './src/storage';
 import { shouldShowInterstitialStub } from './src/monetization';
 import { COLORS } from './src/theme';
 import { Backdrop, Entrance, IdleBob } from './src/components/ui';
@@ -75,6 +77,25 @@ export default function App() {
 
   const todayKey = dateKey(new Date());
   const dailyDoneToday = progress.daily.completedKeys.includes(todayKey);
+  const autoXUnlocked = isAutoXUnlocked(progress);
+
+  // Memo/cache puzzle theo màn+seed: không sinh lại mỗi re-render (mục 13).
+  const currentLevel = screen.name === 'level' ? screen.level : null;
+  const levelPuzzle = useMemo(
+    () => (currentLevel !== null ? puzzleForLevel(currentLevel) : null),
+    [currentLevel],
+  );
+  const daily = useMemo(
+    () => (screen.name === 'daily' ? dailyPuzzle(new Date()) : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [screen.name, todayKey],
+  );
+
+  // Sinh trước màn kế ở nền để bấm "Màn tiếp theo" là vào ngay.
+  useEffect(() => {
+    if (!loaded) return;
+    prefetchLevel(currentLevel !== null ? currentLevel + 1 : progress.unlockedLevel);
+  }, [loaded, currentLevel, progress.unlockedLevel]);
 
   const handleWinLevel = useCallback(
     (level: number, r: WinResult) => {
@@ -138,10 +159,16 @@ export default function App() {
   const commonGameProps = {
     hints: progress.hints,
     premium: progress.monetization.premium,
-    settings: progress.settings,
+    // Tự X chỉ có hiệu lực sau mốc mở khóa; cài đặt đã lưu của người chơi cũ
+    // giữ nguyên và tự bật lại khi qua mốc (mục 6).
+    settings: { ...progress.settings, autoX: progress.settings.autoX && autoXUnlocked },
+    autoXUnlocked,
+    autoXUnlockLevel: AUTO_X_UNLOCK_LEVEL,
     onConsumeHint: () => update((p) => ({ ...p, hints: Math.max(0, p.hints - 1) })),
-    onToggleAutoX: () =>
-      update((p) => ({ ...p, settings: { ...p.settings, autoX: !p.settings.autoX } })),
+    onToggleAutoX: () => {
+      if (!autoXUnlocked) return;
+      update((p) => ({ ...p, settings: { ...p.settings, autoX: !p.settings.autoX } }));
+    },
     onExit: () => setScreen({ name: 'home' }),
   };
 
@@ -164,9 +191,10 @@ export default function App() {
             setScreen({ name: 'daily' });
           }}
           onOpenPaywall={() => setScreen({ name: 'paywall' })}
-          onToggleSetting={(k) =>
-            update((p) => ({ ...p, settings: { ...p.settings, [k]: !p.settings[k] } }))
-          }
+          onToggleSetting={(k) => {
+            if (k === 'autoX' && !autoXUnlocked) return;
+            update((p) => ({ ...p, settings: { ...p.settings, [k]: !p.settings[k] } }));
+          }}
         />
       )}
       {screen.name === 'paywall' && (
@@ -185,12 +213,12 @@ export default function App() {
           onExit={() => setScreen({ name: 'home' })}
         />
       )}
-      {screen.name === 'level' && (
+      {screen.name === 'level' && levelPuzzle && (
         <GameScreen
           key={`level-${screen.level}-${gameNonce}`}
-          puzzle={puzzleForLevel(screen.level)}
+          puzzle={levelPuzzle}
           title={`Màn ${screen.level}`}
-          subtitle={`${sizeForLevel(screen.level)}×${sizeForLevel(screen.level)} • ${difficultyForLevel(screen.level)} • 3 tim`}
+          subtitle={`${levelPuzzle.size}×${levelPuzzle.size} • ${levelPuzzle.difficulty.label} • 3 tim`}
           isTutorial={screen.level === 1}
           demoPrefillDogs={initial.demoPrefill}
           demoWin={initial.demoWin}
@@ -217,10 +245,10 @@ export default function App() {
           {...commonGameProps}
         />
       )}
-      {screen.name === 'daily' && (
+      {screen.name === 'daily' && daily && (
         <GameScreen
           key={`daily-${todayKey}-${gameNonce}`}
-          puzzle={dailyPuzzle(new Date())}
+          puzzle={daily}
           title="Thử thách hôm nay"
           subtitle={`${todayKey} • Chuỗi ${progress.daily.streak} ngày • Quà mốc ngày 4 & 7`}
           demoPrefillDogs={initial.demoPrefill}

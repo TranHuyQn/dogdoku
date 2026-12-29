@@ -13,7 +13,7 @@ import {
   SparkleIcon,
 } from '../components/ui';
 import { difficultyForLevel, sizeForLevel } from '../game/puzzle';
-import type { Progress } from '../storage';
+import { AUTO_X_UNLOCK_LEVEL, isAutoXUnlocked, type Progress } from '../storage';
 
 interface Props {
   progress: Progress;
@@ -183,8 +183,13 @@ export default function HomeScreen(props: Props) {
           />
           <SettingRow
             label="Tự đánh dấu X"
-            hint="Tự gạch các ô bị loại trừ quanh chú chó đúng — rất hữu ích để học luật chạm chéo"
-            value={p.settings.autoX}
+            hint={
+              isAutoXUnlocked(p)
+                ? 'Tiện ích đã mở khóa: tự gạch các ô bị loại trừ quanh chú chó đúng'
+                : `Tiện ích mở khóa khi tới màn ${AUTO_X_UNLOCK_LEVEL} — trước đó chạm để gạch X, vuốt để gạch hàng loạt`
+            }
+            value={isAutoXUnlocked(p) && p.settings.autoX}
+            disabled={!isAutoXUnlocked(p)}
             onToggle={() => props.onToggleSetting('autoX')}
           />
         </View>
@@ -263,6 +268,7 @@ function SettingRow(props: {
   label: string;
   hint: string;
   value: boolean;
+  disabled?: boolean;
   onToggle: () => void;
 }) {
   return (
@@ -273,6 +279,7 @@ function SettingRow(props: {
       </View>
       <Switch
         value={props.value}
+        disabled={props.disabled}
         onValueChange={props.onToggle}
         trackColor={{ true: COLORS.accent, false: '#E3D6C8' }}
         thumbColor="#FFFFFF"
