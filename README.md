@@ -31,13 +31,16 @@ sản phẩm ở `phan-tich-meowdoku.md` (giai đoạn 1).
   kho (gợi ý 20, chuột/hồi tim 9). Hoàn tác miễn phí, không hoàn tim;
   undo sau gợi ý/chỉ chỗ/công cụ hoàn lại lượt tương ứng. Tự đánh dấu X
   quanh chó đúng là tiện ích mặc định tắt, mở khóa khi tới màn 15.
-- Điểm v2 (đợt 2): chó đúng theo bậc suy luận của nước đi (bậc 1: 10,
-  bậc 2: 25, bậc 3: 45, bậc 4: 70) + combo chuỗi hành động đúng liên tiếp
-  (X đúng +1 và nối combo, chó đúng cộng thưởng combo trần +20; đặt sai/X
+- Điểm v3 (đợt 2, thang nhân 10 từ 29/12/2026): chó đúng theo bậc suy luận của nước đi (bậc 1: 100,
+  bậc 2: 250, bậc 3: 450, bậc 4: 700) + combo chuỗi hành động đúng liên tiếp
+  (X đúng +10 và nối combo, chó đúng cộng thưởng combo trần +200; đặt sai/X
   lên ô đáp án/dùng công cụ làm đứt combo) + chữ khen leo thang bay lên
   (Tốt lắm → Giỏi quá → Xuất sắc → Đỉnh cao → Huyền thoại) kèm âm thanh
-  khen theo bậc. Xương vàng +50 giữ nguyên, cộng vào trình diễn/combo.
-  Thưởng thời gian hạ xuống mức phụ (trần 50), tim còn +30/tim. Sao theo
+  khen theo bậc. Xương vàng +500, cộng vào trình diễn/combo. Mỗi chó đúng
+  hiện popup +điểm bay lên tại ô, vùng màu giải quyết trọn hiện chữ
+  "Sạch vùng!" (đối chiếu video gameplay Meowdoku của FILGA 29/12/2026;
+  thang điểm nhân 10 để tổng điểm màn ở hàng nghìn như video).
+  Thưởng thời gian mức phụ (trần 500), tim còn +300/tim. Sao theo
   tim còn, nhưng dùng gợi ý/chỉ chỗ/công cụ/cứu hộ trong màn thì tối đa
   2 sao. Nhân đôi điểm khi thắng lưu thật vào kỷ lục màn + điểm cao nhất.
   **Kỷ lục điểm cũ (v1) giữ nguyên** trong storage, không quy đổi — điểm v2
@@ -62,7 +65,7 @@ sản phẩm ở `phan-tich-meowdoku.md` (giai đoạn 1).
   trần < 95 (tối đa "Vừa") nên không có màn khó không nhãn; màn KHÓ phải đạt
   95–139 điểm, SIÊU KHÓ từ 140 điểm.
 - **Bàn Xương Vàng đặc biệt**: chỉ **1 tim duy nhất** (không hồi tim/cứu hộ
-  quảng cáo), 5–6 xương trị giá +100/xương, thưởng thắng +250 điểm và quà
+  quảng cáo), 5–6 xương trị giá +1000/xương, thưởng thắng +2500 điểm và quà
   công cụ theo số xương nhặt được (nền +2 gợi ý/+1 chuột/+1 hồi tim, nhặt
   từ nửa số xương thêm gợi ý, nhặt đủ thêm chuột + mảnh tranh). Được **bỏ
   qua bất cứ lúc nào** — không mất chuỗi thắng, không chặn màn tiếp theo;
@@ -88,9 +91,9 @@ sản phẩm ở `phan-tich-meowdoku.md` (giai đoạn 1).
 ## Twist: Xương vàng
 
 Một số ô trên bàn có **xương vàng** (1 ô ở bàn 4–5, 2 ô ở 6–7, 3 ô ở 8–9,
-4 ô ở 10×10; bàn đặc biệt 5–6 ô trị giá +100/xương).
+4 ô ở 10×10; bàn đặc biệt 5–6 ô trị giá +1000/xương).
 Đặt một chú chó **đúng vị trí và kề cạnh** (trên/dưới/trái/phải) ô xương vàng
-sẽ nhặt được xương: **+50 điểm** và xương mờ đi. Xương luôn nằm cạnh ít nhất
+sẽ nhặt được xương: **+500 điểm** và xương mờ đi. Xương luôn nằm cạnh ít nhất
 một ô đáp án nên luôn nhặt được khi giải đúng; đặt chó lên chính ô xương là
 đặt sai — lần đầu trong màn chỉ cảnh báo nhẹ không mất tim, lần sau mất tim
 như thường. Ô xương bị loại trừ vẫn hiện X mờ dưới xương.
@@ -100,8 +103,8 @@ bàn + dòng luật màu cam + bộ đếm xương), tạo mục tiêu phụ d�
 luật lõi, thưởng cho việc đặt đúng sớm, và **không phá solver** — xương không
 thêm ràng buộc logic nào, nghiệm duy nhất của bàn không đổi. Nó cũng cho điểm
 số một lớp khác biệt để so tài daily mà không cần cơ chế phức tạp. Đợt 3 giữ
-xương thụ động +50 ở bàn thường nhưng trình diễn mạnh hơn (bay về bộ đếm,
-mỗi xương nối thêm combo, chữ "+50 Xương vàng" bay lên, âm thanh riêng) và
+xương thụ động +500 ở bàn thường nhưng trình diễn mạnh hơn (bay về bộ đếm,
+mỗi xương nối thêm combo, chữ "+500 Xương vàng" bay lên, âm thanh riêng) và
 dồn twist thật vào bàn Xương Vàng đặc biệt 1 tim — không áp luật phạt thứ tự
 gây cảm giác phạt oan.
 

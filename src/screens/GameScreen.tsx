@@ -88,6 +88,9 @@ interface Props {
   reliefNotice?: string | null;
   /** Phần thưởng sẽ nhận khi thắng (mảnh tranh/quà công cụ), hiện ở modal. */
   winRewardText?: string | null;
+  /** Thắng daily: chuỗi ngày sau khi thắng + kỷ lục, hiện ở modal thắng
+   * như màn Daily Streak trong video gameplay. */
+  dailyStreak?: { current: number; best: number } | null;
   onLose?: (info: { score: number; timeSec: number; bonesCollected: number }) => void;
   onSkip?: () => void;
   onRestartWithRelief?: () => void;
@@ -642,7 +645,52 @@ export default function GameScreen(props: Props) {
   );
 
   /**
-   * Tính điểm/combo cho các ô X vừa gạch (mục 8): X đúng +1 điểm và nối
+   * Khen "Sạch vùng!" như chữ "Clear!" trong video gameplay: khi một vùng
+   * màu vừa được giải quyết trọn (chó đã đặt và mọi ô còn lại đã gạch X),
+   * hiện chữ khen tại ô vừa chạm. Mỗi vùng chỉ khen một lần mỗi màn.
+   */
+  const clearedRegionsRef = useRef<Set<number>>(
+    (() => {
+      // Vùng đã sạch sẵn từ bàn khởi đầu (chó cho sẵn + tự X) không khen.
+      const done = new Set<number>();
+      for (let region = 0; region < n; region++) {
+        let clear = true;
+        for (let i = 0; i < n && clear; i++) {
+          for (let j = 0; j < n; j++) {
+            if (puzzle.regions[i][j] === region && initialBoard.cells[i][j] === 0) {
+              clear = false;
+              break;
+            }
+          }
+        }
+        if (clear) done.add(region);
+      }
+      return done;
+    })(),
+  );
+  const checkRegionClears = useCallback(
+    (board: CellState[][], r: number, c: number, showPraise = true) => {
+      const region = puzzle.regions[r][c];
+      if (clearedRegionsRef.current.has(region)) return;
+      let hasDog = false;
+      for (let i = 0; i < n; i++) {
+        for (let j = 0; j < n; j++) {
+          if (puzzle.regions[i][j] !== region) continue;
+          if (board[i][j] === 0) return; // vùng chưa sạch
+          if (board[i][j] === 2) hasDog = true;
+        }
+      }
+      clearedRegionsRef.current.add(region);
+      if (hasDog && showPraise) {
+        setPraise({ id: Date.now(), text: 'Sạch vùng!', points: 0, r, c });
+        playPraise(1);
+      }
+    },
+    [n, puzzle.regions],
+  );
+
+  /**
+   * Tính điểm/combo cho các ô X vừa gạch (mục 8): X đúng +10 điểm và nối
    * combo (chỉ lần đầu gạch ô đó), X lên ô đáp án làm đứt combo, xóa X
    * trung tính. Âm thanh X/xóa X phát tại đây.
    */
@@ -672,12 +720,14 @@ export default function GameScreen(props: Props) {
         const oldCombo = comboRef.current;
         const newCombo = oldCombo + correctNew;
         setComboBoth(newCombo);
-        setScoreBoth(scoreRef.current + correctNew);
+        // X đúng +10 điểm/ô (thang điểm v3 nhân 10 như điểm chó).
+        setScoreBoth(scoreRef.current + correctNew * 10);
         const last = changed[changed.length - 1];
-        maybePraise(oldCombo, newCombo, last.r, last.c, correctNew);
+        const praised = maybePraise(oldCombo, newCombo, last.r, last.c, correctNew * 10);
+        if (!praised) checkRegionClears(cellsRef.current, last.r, last.c);
       }
     },
-    [maybePraise, puzzle.solution, setComboBoth, setScoreBoth],
+    [maybePraise, checkRegionClears, puzzle.solution, setComboBoth, setScoreBoth],
   );
 
   /** Đặt chó tại (r,c): đúng thì khóa, sai thì ô thành X đỏ vĩnh viễn + mất tim. */
@@ -750,6 +800,13 @@ export default function GameScreen(props: Props) {
               (props.special ? ' — thưởng cuối bàn tính theo số xương.' : ''),
           );
         }
+        if (!praised && bonesNow === 0) {
+          // Popup +điểm bay lên tại ô mỗi chú chó đúng, như video gameplay
+          // (+576 tại ô vừa đặt mèo). Khen combo/xương đã hiện thì thôi.
+          setPraise({ id: Date.now(), text: '', points: gained, r, c });
+        }
+        // Vùng vừa sạch nhờ đặt chó: ghi nhận, không đè popup điểm/khen.
+        checkRegionClears(draft, r, c, false);
         finishIfWon(newLocked.size, newScore, bonesDraft.size, heartsRef.current);
         return true;
       }
@@ -785,6 +842,7 @@ export default function GameScreen(props: Props) {
       applyCorrectDog,
       boneSet,
       buzz,
+      checkRegionClears,
       dogsList,
       finishIfWon,
       maybePraise,
@@ -1463,6 +1521,7 @@ export default function GameScreen(props: Props) {
     scoredXRef.current = new Set(start.scoredX);
     lastTapRef.current = null;
     boneWarnedRef.current = new Set();
+    clearedRegionsRef.current = new Set();
     setFlyingBones([]);
     setBoardNonce((x) => x + 1);
     history.current = [];
@@ -2038,6 +2097,26 @@ export default function GameScreen(props: Props) {
               </IdleBob>
             </View>
             <Text style={styles.modalTitle}>Tất cả chó đã về nhà!</Text>
+            {props.dailyStreak ? (
+              <View style={styles.dailyStreakBox}>
+                <Text style={styles.dailyStreakNumber}>{props.dailyStreak.current}</Text>
+                <Text style={styles.dailyStreakLabel}>
+                  Chuỗi ngày hiện tại • Kỷ lục {props.dailyStreak.best}
+                </Text>
+                <View style={styles.dailyStreakDots}>
+                  {Array.from({ length: 7 }, (_, i) => (
+                    <View
+                      key={i}
+                      style={[
+                        styles.dailyStreakDot,
+                        i < Math.min(props.dailyStreak!.current, 7) &&
+                          styles.dailyStreakDotOn,
+                      ]}
+                    />
+                  ))}
+                </View>
+              </View>
+            ) : null}
             <View style={styles.starsRow}>
               {[0, 1, 2].map((i) => (
                 <AnimatedStar key={i} filled={i < stars} delay={260 + i * 260} size={i === 1 ? 54 : 44} />
@@ -2295,8 +2374,8 @@ function PraisePop({
         },
       ]}
     >
-      <Text style={styles.praiseText}>{text}</Text>
-      <Text style={styles.praisePoints}>+{points}</Text>
+      {text ? <Text style={styles.praiseText}>{text}</Text> : null}
+      {points > 0 ? <Text style={styles.praisePoints}>+{points}</Text> : null}
     </Animated.View>
   );
 }
@@ -3338,6 +3417,17 @@ const styles = StyleSheet.create({
     marginHorizontal: -10,
   },
   modalTitle: { fontSize: 25, fontWeight: '800', color: COLORS.ink, textAlign: 'center' },
+  dailyStreakBox: { alignItems: 'center', marginTop: 10 },
+  dailyStreakNumber: { fontSize: 44, fontWeight: '800', color: COLORS.accentDark, lineHeight: 48 },
+  dailyStreakLabel: { fontSize: 13.5, fontWeight: '700', color: COLORS.muted, marginTop: 2 },
+  dailyStreakDots: { flexDirection: 'row', gap: 7, marginTop: 9 },
+  dailyStreakDot: {
+    width: 13,
+    height: 13,
+    borderRadius: 7,
+    backgroundColor: '#E7D8C8',
+  },
+  dailyStreakDotOn: { backgroundColor: COLORS.accent },
   modalText: {
     fontSize: 15,
     fontWeight: '600',

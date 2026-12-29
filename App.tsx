@@ -716,6 +716,10 @@ export default function App() {
             subtitle={`${todayKey} • ${daily.size}×${daily.size} • ${daily.difficulty.label} • Chuỗi ${progress.daily.streak} ngày`}
             demoPrefillDogs={initial.demoPrefill}
             winRewardText={dailyWinRewardText()}
+            dailyStreak={(() => {
+              const current = dailyStreakAfterWin(progress, todayKey);
+              return { current, best: Math.max(progress.daily.bestStreak, current) };
+            })()}
             onWin={handleWinDaily}
             onLose={(info) => handleLoseDaily(info)}
             onScoreDoubled={(score) => handleScoreDoubled(null, score)}
