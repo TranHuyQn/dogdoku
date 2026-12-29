@@ -1710,7 +1710,11 @@ export default function GameScreen(props: Props) {
               {...panResponder.panHandlers}
             >
               {cells.map((rowArr, r) => (
-                <View key={r} style={styles.boardRow}>
+                // pointerEvents="none" bắt buộc: trên native, locationX/Y của
+                // sự kiện chạm tính theo view đích sâu nhất (ô con), không phải
+                // theo bàn cờ gắn PanResponder — không tắt thì chạm ô nào cũng
+                // ra ô (0,0). Tắt chạm ở hàng ô để bàn cờ là view đích duy nhất.
+                <View key={r} style={styles.boardRow} pointerEvents="none">
                   {rowArr.map((cell, c) => {
                     const region = puzzle.regions[r][c];
                     const k = key(r, c);
@@ -2338,9 +2342,15 @@ function ToolButton({
 }
 
 function RuleCard({ kind, text }: { kind: 'color' | 'rowcol' | 'touch'; text: string }) {
+  // Sơ đồ 3×3: 'rx' = ô cùng vùng màu bị gạch X, 'x' = ô bị loại bởi luật,
+  // 'dog' = chó, '' = ô trống chưa xét.
+  // - color: một vùng màu (teal) chứa đúng 1 chó, các ô còn lại của vùng gạch X.
+  // - rowcol: chó ở giữa, toàn bộ hàng và cột của chó bị gạch X (mỗi hàng/cột
+  //   chỉ 1 chó), bốn góc ngoài hàng/cột để trống.
+  // - touch: cả 8 ô quanh chó bị gạch X.
   const patterns: Record<typeof kind, string[]> = {
-    color: ['x', 'x', 'x', 'x', 'dog', '', 'x', '', ''],
-    rowcol: ['x', 'dog', 'x', '', 'x', '', '', '', 'x'],
+    color: ['rx', 'rx', 'rx', 'rx', 'dog', '', 'rx', '', ''],
+    rowcol: ['', 'x', '', 'x', 'dog', 'x', '', 'x', ''],
     touch: ['x', 'x', 'x', 'x', 'dog', 'x', 'x', 'x', 'x'],
   };
   return (
@@ -2352,10 +2362,11 @@ function RuleCard({ kind, text }: { kind: 'color' | 'rowcol' | 'touch'; text: st
             style={[
               styles.ruleCell,
               cell === 'x' && styles.ruleCellX,
+              cell === 'rx' && styles.ruleCellRegionX,
               cell === 'dog' && styles.ruleCellDog,
             ]}
           >
-            {cell === 'x' && <Text style={styles.ruleX}>×</Text>}
+            {(cell === 'x' || cell === 'rx') && <Text style={styles.ruleX}>×</Text>}
             {cell === 'dog' && <DogSilhouette variant={5} size={13} />}
           </View>
         ))}
@@ -3012,6 +3023,8 @@ const styles = StyleSheet.create({
     overflow: 'hidden',
   },
   ruleCellX: { backgroundColor: '#B98A6B' },
+  // Màu vùng teal như trên bàn cờ, để thẻ "1 chó mỗi màu" đọc ra vùng màu.
+  ruleCellRegionX: { backgroundColor: '#5FA8A0' },
   ruleCellDog: { backgroundColor: '#FFFFFF' },
   ruleX: { color: '#FFFFFF', fontSize: 10, lineHeight: 11, fontWeight: '800', marginTop: -1 },
   ruleCardText: {
