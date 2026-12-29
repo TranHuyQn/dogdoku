@@ -1,1 +1,35 @@
-{"expo":{"android":{"adaptiveIcon":{"backgroundColor":"#FAF6F0","foregroundImage":"./assets/adaptive-icon.png"},"package":"com.litevn.dogdoku"},"icon":"./assets/icon.png","ios":{"bundleIdentifier":"com.litevn.dogdoku","supportsTablet":true},"name":"Dogdoku","orientation":"portrait","scheme":"dogdoku","slug":"dogdoku","splash":{"backgroundColor":"#FAF6F0","image":"./assets/splash-icon.png","resizeMode":"contain"},"userInterfaceStyle":"light","version":"1.0.0","web":{"bundler":"metro","favicon":"./assets/favicon.png","output":"single"}}}
+{
+  "expo": {
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#FAF6F0",
+        "foregroundImage": "./assets/adaptive-icon.png"
+      },
+      "package": "com.litevn.dogdoku"
+    },
+    "icon": "./assets/icon.png",
+    "ios": {
+      "bundleIdentifier": "com.litevn.dogdoku",
+      "supportsTablet": true
+    },
+    "name": "Dogdoku",
+    "orientation": "portrait",
+    "scheme": "dogdoku",
+    "slug": "dogdoku",
+    "splash": {
+      "backgroundColor": "#FAF6F0",
+      "image": "./assets/splash-icon.png",
+      "resizeMode": "contain"
+    },
+    "userInterfaceStyle": "light",
+    "version": "1.0.0",
+    "web": {
+      "bundler": "metro",
+      "favicon": "./assets/favicon.png",
+      "output": "single"
+    },
+    "plugins": [
+      "expo-audio"
+    ]
+  }
+}

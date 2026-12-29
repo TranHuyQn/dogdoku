@@ -13,7 +13,23 @@ import {
 } from 'react-native';
 import * as Haptics from 'expo-haptics';
 import Svg, { Circle, Path } from 'react-native-svg';
-import type { Puzzle } from '../game/puzzle';
+import {
+  findLogicHint,
+  locateDogCell,
+  tierForDogPlacement,
+  type Puzzle,
+} from '../game/puzzle';
+import {
+  BONE_POINTS,
+  comboBonus,
+  DOG_POINTS_BY_TIER,
+  heartsBonus,
+  praiseForCombo,
+  starsFor,
+  timeBonus,
+} from '../game/scoring';
+import { playPraise, playSfx, setMusicPausedForAd } from '../audio';
+import type { ToolKind } from '../storage';
 import { COLORS, REGION_PALETTES } from '../theme';
 import { Dog, DogSilhouette, GoldenBone, HeartIcon } from '../components/Dog';
 import {
@@ -41,30 +57,57 @@ interface Props {
   title: string;
   subtitle: string;
   isTutorial?: boolean;
+  /** Lượt gợi ý logic + chỉ chỗ dùng chung (đợt 2 mục 5). */
   hints: number;
+  mouseTools: number;
+  healTools: number;
   premium: boolean;
-  settings: { sound: boolean; haptics: boolean; autoX: boolean };
+  settings: { music: boolean; sfx: boolean; haptics: boolean; autoX: boolean };
   /** Tự X là tiện ích mở khóa ở mốc màn (đợt 1 mục 6). */
   autoXUnlocked: boolean;
   autoXUnlockLevel: number;
+  /** Công cụ mở khóa theo mốc (đợt 2 mục 7). */
+  draftUnlocked: boolean;
+  draftUnlockLevel: number;
+  mouseUnlocked: boolean;
+  mouseUnlockLevel: number;
+  healUnlocked: boolean;
+  healUnlockLevel: number;
   /** Screenshot/demo helpers (web only): pre-place some correct dogs / show win. */
   demoPrefillDogs?: number;
   demoWin?: boolean;
   interstitialDue?: boolean;
-  onConsumeHint: () => void;
+  onConsumeTool: (kind: ToolKind) => void;
+  onRefundTool: (kind: ToolKind) => void;
+  /** Quảng cáo thưởng xem xong: +1 lượt công cụ vào kho. */
+  onEarnTool: (kind: ToolKind) => void;
   onToggleAutoX: () => void;
+  onToggleSetting: (key: 'music' | 'sfx') => void;
+  /** Nhân đôi điểm xong: lưu thật vào kỷ lục (sửa bug đợt 2 mục 8). */
+  onScoreDoubled: (score: number) => void;
   onWin: (r: WinResult) => void;
   onExit: () => void;
   onNext?: () => void;
 }
 
-type CellState = 0 | 1 | 2 | 3; // empty, X, dog, red X (đặt sai, vĩnh viễn trong màn)
+// empty, X, dog, red X (đặt sai, vĩnh viễn), certain X (chuột kiểm tra)
+type CellState = 0 | 1 | 2 | 3 | 4;
+/** Nháp: 0 trống, 1 X nháp, 2 chó nháp (mục 7). */
+type DraftCell = 0 | 1 | 2;
 
 interface Snapshot {
   cells: CellState[][];
   locked: string[];
   score: number;
   bones: string[];
+  hearts: number;
+  combo: number;
+  starCapped: boolean;
+  redOrder: string[];
+  draft: DraftCell[][];
+  scoredX: string[];
+  /** Công cụ đã tiêu cho hành động này: undo phải hoàn lượt (mục 7). */
+  refund: ToolKind | null;
 }
 
 interface FlyingBone {
@@ -96,6 +139,11 @@ export default function GameScreen(props: Props) {
     [n],
   );
 
+  const emptyDraft = useCallback(
+    (): DraftCell[][] => Array.from({ length: n }, () => new Array<DraftCell>(n).fill(0)),
+    [n],
+  );
+
   const [cells, setCells] = useState<CellState[][]>(emptyBoard);
   const [locked, setLocked] = useState<Set<string>>(new Set());
   const [hearts, setHearts] = useState(3);
@@ -112,6 +160,26 @@ export default function GameScreen(props: Props) {
   const [flyingBones, setFlyingBones] = useState<FlyingBone[]>([]);
   const [boardNonce, setBoardNonce] = useState(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Đợt 2: combo/khen, trần sao, thứ tự X đỏ (hồi tim), nháp, chuột, gợi ý.
+  const [combo, setCombo] = useState(0);
+  const [starCapped, setStarCapped] = useState(false);
+  const [redOrder, setRedOrder] = useState<string[]>([]);
+  const [draftMode, setDraftMode] = useState(false);
+  const [draftCells, setDraftCells] = useState<DraftCell[][]>(emptyDraft);
+  const [mouseMode, setMouseMode] = useState(false);
+  const [mouseSel, setMouseSel] = useState<Set<string>>(new Set());
+  const [hintInfo, setHintInfo] = useState<{
+    reason: string;
+    highlight: Set<string>;
+  } | null>(null);
+  const [praise, setPraise] = useState<{
+    id: number;
+    text: string;
+    points: number;
+    r: number;
+    c: number;
+  } | null>(null);
+  const [revivesUsed, setRevivesUsed] = useState(0);
   const history = useRef<Snapshot[]>([]);
   // Gương đồng bộ cho gesture handler (tránh closure cũ khi vuốt nhanh).
   const cellsRef = useRef(cells);
@@ -120,12 +188,23 @@ export default function GameScreen(props: Props) {
   const scoreRef = useRef(score);
   const bonesRef = useRef(bonesGot);
   const statusRef = useRef(status);
+  const comboRef = useRef(0);
+  const starCappedRef = useRef(false);
+  const redOrderRef = useRef<string[]>([]);
+  const draftModeRef = useRef(false);
+  const draftRef = useRef<DraftCell[][]>(emptyDraft());
+  const mouseModeRef = useRef(false);
+  const mouseSelRef = useRef<Set<string>>(new Set());
+  /** Ô X đã tính điểm/combo lần đầu — chống farm điểm bằng bật/tắt X. */
+  const scoredXRef = useRef<Set<string>>(new Set());
   const lastTapRef = useRef<{ cell: string; time: number } | null>(null);
   const boneWarnedRef = useRef<Set<string>>(new Set());
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   interface GestureState {
     startR: number;
     startC: number;
+    /** normal: chơi thật; draft: nháp; mouse: chọn ô kiểm tra. */
+    kind: 'normal' | 'draft' | 'mouse';
     mode: 'pending' | 'painting';
     axis: 'h' | 'v' | null;
     paintTo: 0 | 1 | null;
@@ -159,6 +238,52 @@ export default function GameScreen(props: Props) {
     statusRef.current = next;
     setStatus(next);
   }, []);
+  const setComboBoth = useCallback((next: number) => {
+    comboRef.current = next;
+    setCombo(next);
+  }, []);
+  const setStarCappedBoth = useCallback((next: boolean) => {
+    starCappedRef.current = next;
+    setStarCapped(next);
+  }, []);
+  const setRedOrderBoth = useCallback((next: string[]) => {
+    redOrderRef.current = next;
+    setRedOrder(next);
+  }, []);
+  const setDraftModeBoth = useCallback((next: boolean) => {
+    draftModeRef.current = next;
+    setDraftMode(next);
+  }, []);
+  const setDraftBoth = useCallback((next: DraftCell[][]) => {
+    draftRef.current = next;
+    setDraftCells(next);
+  }, []);
+  const setMouseModeBoth = useCallback((next: boolean) => {
+    mouseModeRef.current = next;
+    setMouseMode(next);
+  }, []);
+  const setMouseSelBoth = useCallback((next: Set<string>) => {
+    mouseSelRef.current = next;
+    setMouseSel(next);
+  }, []);
+
+  const dogsList = useCallback(
+    () =>
+      [...lockedRef.current].map((k) => {
+        const [r, c] = k.split(',').map(Number);
+        return { r, c };
+      }),
+    [],
+  );
+  const xList = useCallback(() => {
+    const out: { r: number; c: number }[] = [];
+    cellsRef.current.forEach((row, r) =>
+      row.forEach((cell, c) => {
+        if (cell === 1 || cell === 3 || cell === 4) out.push({ r, c });
+      }),
+    );
+    return out;
+  }, []);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const winReported = useRef(false);
   const previousBones = useRef<Set<string> | null>(null);
@@ -190,6 +315,12 @@ export default function GameScreen(props: Props) {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 2200);
   }, []);
+
+  // Nhạc nền tạm dừng khi quảng cáo stub hiện (đợt 2 mục 4).
+  useEffect(() => {
+    setMusicPausedForAd(!!adBusy);
+    return () => setMusicPausedForAd(false);
+  }, [adBusy]);
 
   useEffect(() => {
     // Đồng hồ dừng khi mở cài đặt hoặc quảng cáo stub (đợt 1 mục 13).
@@ -255,21 +386,38 @@ export default function GameScreen(props: Props) {
     }
   }, [score, scorePop]);
 
-  const pushHistory = useCallback(() => {
+  const pushHistory = useCallback((refund: ToolKind | null = null) => {
     history.current.push({
       cells: cellsRef.current.map((row) => [...row]),
       locked: [...lockedRef.current],
       score: scoreRef.current,
       bones: [...bonesRef.current],
+      hearts: heartsRef.current,
+      combo: comboRef.current,
+      starCapped: starCappedRef.current,
+      redOrder: [...redOrderRef.current],
+      draft: draftRef.current.map((row) => [...row]),
+      scoredX: [...scoredXRef.current],
+      refund,
     });
     if (history.current.length > 80) history.current.shift();
   }, []);
 
-  /** Apply a correct dog at (r,c) onto a draft board; returns score gained. */
+  /**
+   * Apply a correct dog at (r,c) onto a draft board; returns score gained
+   * (base points by solver tier + golden bones). Combo bonus is added by
+   * the caller for player placements.
+   */
   const applyCorrectDog = useCallback(
-    (draft: CellState[][], r: number, c: number, bonesDraft: Set<string>): number => {
+    (
+      draft: CellState[][],
+      r: number,
+      c: number,
+      bonesDraft: Set<string>,
+      basePoints: number,
+    ): number => {
       draft[r][c] = 2;
-      let gained = 10;
+      let gained = basePoints;
       // Twist: golden bones next to a correctly placed dog are collected.
       for (const [dr, dc] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as const) {
         const a = r + dr;
@@ -277,7 +425,7 @@ export default function GameScreen(props: Props) {
         const k = key(a, b);
         if (boneSet.has(k) && !bonesDraft.has(k)) {
           bonesDraft.add(k);
-          gained += 50;
+          gained += BONE_POINTS;
         }
       }
       if (props.settings.autoX) {
@@ -288,7 +436,10 @@ export default function GameScreen(props: Props) {
             const excluded =
               i === r || j === c || puzzle.regions[i][j] === region ||
               (Math.abs(i - r) <= 1 && Math.abs(j - c) <= 1);
-            if (excluded && draft[i][j] === 0) draft[i][j] = 1; // kể cả ô xương: hiện X mờ dưới xương
+            if (excluded && draft[i][j] === 0) {
+              draft[i][j] = 1; // kể cả ô xương: hiện X mờ dưới xương
+              scoredXRef.current.add(key(i, j)); // X tự động không tính điểm khi gạch lại
+            }
           }
         }
       }
@@ -300,11 +451,13 @@ export default function GameScreen(props: Props) {
   const finishIfWon = useCallback(
     (lockedCount: number, finalScore: number, bonesCount: number, heartsNow: number) => {
       if (lockedCount < n) return false;
-      const timeBonus = Math.max(0, n * 60 - elapsed) * 2;
-      const total = finalScore + heartsNow * 30 + timeBonus;
+      // Điểm v2: thưởng thời gian mức phụ (trần 50), sao trần 2 nếu đã
+      // dùng gợi ý/chỉ chỗ/công cụ/cứu hộ trong màn.
+      const total = finalScore + heartsBonus(heartsNow) + timeBonus(n, elapsed);
       setScoreBoth(total);
       setStatusBoth('won');
       buzz('success');
+      playSfx('win');
       if (!winReported.current) {
         winReported.current = true;
         props.onWin({
@@ -312,7 +465,7 @@ export default function GameScreen(props: Props) {
           timeSec: elapsed,
           heartsLeft: heartsNow,
           bonesCollected: bonesCount,
-          stars: heartsNow >= 3 ? 3 : heartsNow === 2 ? 2 : 1,
+          stars: starsFor(heartsNow, starCappedRef.current),
         });
       }
       return true;
@@ -330,7 +483,7 @@ export default function GameScreen(props: Props) {
     let gained = 0;
     for (let r = 0; r < Math.min(prefill, n); r++) {
       const c = puzzle.solution[r];
-      gained += applyCorrectDog(draft, r, c, bonesDraft);
+      gained += applyCorrectDog(draft, r, c, bonesDraft, DOG_POINTS_BY_TIER[1]);
       lock.add(key(r, c));
     }
     if (!props.demoWin && n > 4) {
@@ -358,13 +511,28 @@ export default function GameScreen(props: Props) {
         }
       }
       setHeartsBoth(2);
+      setComboBoth(5);
+      // Banner gợi ý mẫu cho screenshot/QA: vùng của chú chó kế tiếp.
+      const nextRow = Math.min(prefill, n - 1);
+      const nextRegion = puzzle.regions[nextRow][puzzle.solution[nextRow]];
+      const highlight = new Set<string>();
+      puzzle.regions.forEach((row, r) =>
+        row.forEach((g, c) => {
+          if (g === nextRegion) highlight.add(key(r, c));
+        }),
+      );
+      setHintInfo({
+        reason:
+          'Gợi ý: vùng màu được tô sáng chỉ còn một ô khả thi — chú chó của vùng này phải ở đó.',
+        highlight,
+      });
     }
     setCellsBoth(draft);
     setLockedBoth(lock);
     setBonesBoth(bonesDraft);
     setElapsed(props.demoWin ? 74 : 38);
     if (props.demoWin) {
-      const total = gained + 3 * 30 + Math.max(0, n * 60 - 74) * 2;
+      const total = gained + heartsBonus(3) + timeBonus(n, 74);
       setScoreBoth(total);
       setStatusBoth('won');
     } else {
@@ -373,29 +541,101 @@ export default function GameScreen(props: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  /** Chữ khen bay lên + âm thanh khen leo thang khi combo chạm mốc. */
+  const maybePraise = useCallback(
+    (oldCombo: number, newCombo: number, r: number, c: number, points: number) => {
+      for (let comboAt = oldCombo + 1; comboAt <= newCombo; comboAt++) {
+        const praiseHit = praiseForCombo(comboAt);
+        if (praiseHit) {
+          setPraise({ id: Date.now(), text: praiseHit.text, points, r, c });
+          playPraise(praiseHit.tier);
+          return;
+        }
+      }
+    },
+    [],
+  );
+
+  /**
+   * Tính điểm/combo cho các ô X vừa gạch (mục 8): X đúng +1 điểm và nối
+   * combo (chỉ lần đầu gạch ô đó), X lên ô đáp án làm đứt combo, xóa X
+   * trung tính. Âm thanh X/xóa X phát tại đây.
+   */
+  const applyXMarks = useCallback(
+    (changed: { r: number; c: number }[], paintTo: 0 | 1) => {
+      if (changed.length === 0) return;
+      if (paintTo === 0) {
+        playSfx('erase');
+        return;
+      }
+      playSfx('x');
+      let correctNew = 0;
+      let hitSolution = false;
+      for (const cell of changed) {
+        if (puzzle.solution[cell.r] === cell.c) {
+          hitSolution = true;
+        } else if (!scoredXRef.current.has(key(cell.r, cell.c))) {
+          scoredXRef.current.add(key(cell.r, cell.c));
+          correctNew++;
+        }
+      }
+      if (hitSolution) {
+        setComboBoth(0);
+        return;
+      }
+      if (correctNew > 0) {
+        const oldCombo = comboRef.current;
+        const newCombo = oldCombo + correctNew;
+        setComboBoth(newCombo);
+        setScoreBoth(scoreRef.current + correctNew);
+        const last = changed[changed.length - 1];
+        maybePraise(oldCombo, newCombo, last.r, last.c, correctNew);
+      }
+    },
+    [maybePraise, puzzle.solution, setComboBoth, setScoreBoth],
+  );
+
   /** Đặt chó tại (r,c): đúng thì khóa, sai thì ô thành X đỏ vĩnh viễn + mất tim. */
   const placeDog = useCallback(
-    (r: number, c: number) => {
+    (r: number, c: number, opts: { viaTool?: boolean } = {}): boolean => {
       const k = key(r, c);
       if (lockedRef.current.has(k)) {
         showToast('Chú chó này đã đúng vị trí rồi!');
-        return;
+        return false;
       }
       if (cellsRef.current[r][c] === 3) {
         showToast('Ô này đã đặt sai — X đỏ giữ nguyên trong màn.');
-        return;
+        return false;
+      }
+      if (cellsRef.current[r][c] === 4) {
+        showToast('X xanh là ô chắc chắn trống — chuột kiểm tra đã xác nhận.');
+        return false;
       }
       // Ô xương: lần đầu chỉ cảnh báo nhẹ, không mất tim (đợt 1 mục 6).
       if (boneSet.has(k) && !boneWarnedRef.current.has(k)) {
         boneWarnedRef.current.add(k);
         buzz('light');
         showToast('Xương vàng không phải chỗ của chó — đặt chó kề bên để nhặt xương.');
-        return;
+        return false;
       }
       if (puzzle.solution[r] === c) {
+        // Điểm theo bậc suy luận của nước đi (mục 8), tính trên bàn hiện tại.
+        const tier = tierForDogPlacement(puzzle, dogsList(), xList(), r, c);
         const draft = cellsRef.current.map((row) => [...row]);
         const bonesDraft = new Set(bonesRef.current);
-        const gained = applyCorrectDog(draft, r, c, bonesDraft);
+        const bonesBefore = bonesDraft.size;
+        let gained = applyCorrectDog(draft, r, c, bonesDraft, DOG_POINTS_BY_TIER[tier]);
+        const bonesNow = bonesDraft.size - bonesBefore;
+        const oldCombo = comboRef.current;
+        if (opts.viaTool) {
+          // Công cụ đặt hộ: không nối combo, không khen.
+          setComboBoth(0);
+        } else {
+          const newCombo = oldCombo + 1;
+          setComboBoth(newCombo);
+          gained += comboBonus(newCombo);
+          maybePraise(oldCombo, newCombo, r, c, gained);
+        }
         const newLocked = new Set(lockedRef.current);
         newLocked.add(k);
         const newScore = scoreRef.current + gained;
@@ -404,39 +644,52 @@ export default function GameScreen(props: Props) {
         setBonesBoth(bonesDraft);
         setScoreBoth(newScore);
         buzz('success');
-        if (gained > 10) showToast(`Nhặt xương vàng! +${gained - 10} điểm`);
-        finishIfWon(newLocked.size, newScore, bonesDraft.size, heartsRef.current);
-      } else {
-        const draft = cellsRef.current.map((row) => [...row]);
-        draft[r][c] = 3; // chó sai biến mất, X đỏ ở lại, không xóa được
-        setCellsBoth(draft);
-        const h = heartsRef.current - 1;
-        setHeartsBoth(h);
-        buzz('error');
-        if (h <= 0) {
-          setStatusBoth('lost');
-        } else {
-          showToast(
-            boneSet.has(k)
-              ? `Chưa đúng vị trí — chó đứng kề xương để nhặt. Còn ${h} tim.`
-              : `Chưa đúng vị trí. Còn ${h} tim.`,
-          );
+        playSfx('dog');
+        if (bonesNow > 0) {
+          playSfx('bone');
+          showToast(`Nhặt xương vàng! +${bonesNow * BONE_POINTS} điểm`);
         }
+        finishIfWon(newLocked.size, newScore, bonesDraft.size, heartsRef.current);
+        return true;
       }
+      const draft = cellsRef.current.map((row) => [...row]);
+      draft[r][c] = 3; // chó sai biến mất, X đỏ ở lại, không xóa được
+      setCellsBoth(draft);
+      setRedOrderBoth([...redOrderRef.current, k]);
+      setComboBoth(0);
+      const h = heartsRef.current - 1;
+      setHeartsBoth(h);
+      buzz('error');
+      playSfx('wrong');
+      if (h <= 0) {
+        setStatusBoth('lost');
+      } else {
+        showToast(
+          boneSet.has(k)
+            ? `Chưa đúng vị trí — chó đứng kề xương để nhặt. Còn ${h} tim.`
+            : `Chưa đúng vị trí. Còn ${h} tim.`,
+        );
+      }
+      return false;
     },
     [
       applyCorrectDog,
       boneSet,
       buzz,
+      dogsList,
       finishIfWon,
-      puzzle.solution,
+      maybePraise,
+      puzzle,
       setBonesBoth,
       setCellsBoth,
+      setComboBoth,
       setHeartsBoth,
       setLockedBoth,
+      setRedOrderBoth,
       setScoreBoth,
       setStatusBoth,
       showToast,
+      xList,
     ],
   );
 
@@ -445,8 +698,26 @@ export default function GameScreen(props: Props) {
   // theo trạng thái ô bắt đầu, khóa trục vuốt + chống vuốt chéo nhầm.
   // Responder phải ỔN ĐỊNH qua các lần render (tạo lại giữa chừng sẽ đứt
   // gesture vuốt), nên mọi dependency đi qua refs.
-  const gestureDeps = useRef({ cellSize, n, adBusy, buzz, showToast, placeDog, pushHistory });
-  gestureDeps.current = { cellSize, n, adBusy, buzz, showToast, placeDog, pushHistory };
+  const gestureDeps = useRef({
+    cellSize,
+    n,
+    adBusy,
+    buzz,
+    showToast,
+    placeDog,
+    pushHistory,
+    applyXMarks,
+  });
+  gestureDeps.current = {
+    cellSize,
+    n,
+    adBusy,
+    buzz,
+    showToast,
+    placeDog,
+    pushHistory,
+    applyXMarks,
+  };
   const panResponder = useRef(
     PanResponder.create({
     onStartShouldSetPanResponder: () =>
@@ -462,17 +733,62 @@ export default function GameScreen(props: Props) {
       setBoardActive(true);
       setPressedCell(k);
       setLastTouched(k);
+      // Banner gợi ý giữ nguyên khi chạm bàn: xóa lúc này làm layout nhảy
+      // giữa hai chạm của chạm đúp; banner chỉ thay khi dùng công cụ khác.
       gestureDeps.current.buzz('light'); // phản hồi rung tức thì khi chạm đầu
+      const startState = cellsRef.current[r][c];
+
+      // --- Chuột kiểm tra: chạm để chọn/bỏ chọn tối đa 3 ô.
+      if (mouseModeRef.current) {
+        gestureRef.current = {
+          startR: r, startC: c, kind: 'mouse', mode: 'pending', axis: null,
+          paintTo: null, lastIndex: 0, doubleTap: false, longPressed: false,
+          historyPushed: false,
+        };
+        if (lockedRef.current.has(k) || startState === 2) {
+          gestureDeps.current.showToast('Ô này đã có chó đúng rồi.');
+          return;
+        }
+        if (startState === 3 || startState === 4) {
+          gestureDeps.current.showToast('Ô này đã chắc chắn trống rồi.');
+          return;
+        }
+        const sel = new Set(mouseSelRef.current);
+        if (sel.has(k)) {
+          sel.delete(k);
+        } else if (sel.size >= 3) {
+          gestureDeps.current.showToast('Chuột kiểm tra tối đa 3 ô mỗi lượt.');
+          return;
+        } else {
+          sel.add(k);
+        }
+        setMouseSelBoth(sel);
+        playSfx('click');
+        return;
+      }
+
       const now = Date.now();
       const doubleTap =
         lastTapRef.current?.cell === k && now - lastTapRef.current.time <= 350;
-      const startState = cellsRef.current[r][c];
+      const drafting = draftModeRef.current;
+      const draftState = draftRef.current[r][c];
       const gesture = {
         startR: r,
         startC: c,
+        kind: drafting ? ('draft' as const) : ('normal' as const),
         mode: 'pending' as const,
         axis: null,
-        paintTo: startState === 0 ? (1 as const) : startState === 1 ? (0 as const) : null,
+        paintTo: drafting
+          ? draftState === 0
+            ? (1 as const)
+            : draftState === 1
+              ? (0 as const)
+              : null
+          : startState === 0
+            ? (1 as const)
+            : startState === 1
+              ? (0 as const)
+              : null,
         lastIndex: 0,
         doubleTap,
         longPressed: false,
@@ -487,30 +803,53 @@ export default function GameScreen(props: Props) {
         gestureDeps.current.showToast('Ô này đã đặt sai — X đỏ giữ nguyên trong màn.');
         return;
       }
+      if (startState === 4) {
+        gestureDeps.current.showToast('X xanh là ô chắc chắn trống — chuột kiểm tra đã xác nhận.');
+        return;
+      }
+      if (drafting && startState !== 0) {
+        gestureDeps.current.showToast('Chỉ nháp trên ô trống.');
+        return;
+      }
       if (!doubleTap) {
         // Chạm đầu: bật/tắt X ngay (chạm đúp sẽ ghi đè bằng chó khi thả tay).
         gestureDeps.current.pushHistory();
         gesture.historyPushed = true;
-        const draft = cellsRef.current.map((row) => [...row]);
-        draft[r][c] = startState === 0 ? 1 : 0;
-        setCellsBoth(draft);
+        if (drafting) {
+          const draft = draftRef.current.map((row) => [...row]);
+          draft[r][c] = draftState === 0 ? 1 : 0;
+          setDraftBoth(draft);
+          playSfx(draftState === 0 ? 'x' : 'erase');
+        } else {
+          const draft = cellsRef.current.map((row) => [...row]);
+          draft[r][c] = startState === 0 ? 1 : 0;
+          setCellsBoth(draft);
+          gestureDeps.current.applyXMarks([{ r, c }], startState === 0 ? 1 : 0);
+        }
       }
       if (longPressTimer.current) clearTimeout(longPressTimer.current);
       longPressTimer.current = setTimeout(() => {
         const g = gestureRef.current;
-        if (!g || g.mode !== 'pending' || g.longPressed) return;
+        if (!g || g.mode !== 'pending' || g.longPressed || g.kind === 'mouse') return;
         g.longPressed = true;
         lastTapRef.current = null;
         if (!g.historyPushed) {
           gestureDeps.current.pushHistory();
           g.historyPushed = true;
         }
-        gestureDeps.current.placeDog(g.startR, g.startC);
+        if (g.kind === 'draft') {
+          const draft = draftRef.current.map((row) => [...row]);
+          draft[g.startR][g.startC] = draft[g.startR][g.startC] === 2 ? 0 : 2;
+          setDraftBoth(draft);
+          playSfx('click');
+        } else {
+          gestureDeps.current.placeDog(g.startR, g.startC);
+        }
       }, 480);
     },
     onPanResponderMove: (_e, gs) => {
       const g = gestureRef.current;
-      if (!g || g.longPressed) return;
+      if (!g || g.longPressed || g.kind === 'mouse') return;
       const dist = Math.hypot(gs.dx, gs.dy);
       if (g.mode === 'pending') {
         if (dist < Math.max(10, gestureDeps.current.cellSize * 0.32)) return;
@@ -532,8 +871,36 @@ export default function GameScreen(props: Props) {
       const index = Math.max(0, Math.min(gestureDeps.current.n - 1, rawIndex));
       if (index === g.lastIndex) return;
       const step = index > g.lastIndex ? 1 : -1;
+      const changedCells: { r: number; c: number }[] = [];
+      if (g.kind === 'draft') {
+        const draft = draftRef.current.map((row) => [...row]);
+        for (let i = g.lastIndex + step; ; i += step) {
+          const r = g.axis === 'h' ? g.startR : i;
+          const c = g.axis === 'h' ? i : g.startC;
+          setLastTouched(key(r, c));
+          setPressedCell(key(r, c));
+          if (cellsRef.current[r][c] === 0 && draft[r][c] === 0 && g.paintTo === 1) {
+            draft[r][c] = 1;
+            changedCells.push({ r, c });
+          } else if (draft[r][c] === 1 && g.paintTo === 0) {
+            draft[r][c] = 0;
+            changedCells.push({ r, c });
+          }
+          if (i === index) break;
+        }
+        g.lastIndex = index;
+        if (changedCells.length > 0) {
+          if (!g.historyPushed) {
+            gestureDeps.current.pushHistory();
+            g.historyPushed = true;
+          }
+          setDraftBoth(draft);
+          playSfx(g.paintTo === 1 ? 'x' : 'erase');
+          gestureDeps.current.buzz('light');
+        }
+        return;
+      }
       const draft = cellsRef.current.map((row) => [...row]);
-      let changed = false;
       for (let i = g.lastIndex + step; ; i += step) {
         const r = g.axis === 'h' ? g.startR : i;
         const c = g.axis === 'h' ? i : g.startC;
@@ -541,20 +908,21 @@ export default function GameScreen(props: Props) {
         setPressedCell(key(r, c));
         if (draft[r][c] === 0 && g.paintTo === 1) {
           draft[r][c] = 1;
-          changed = true;
+          changedCells.push({ r, c });
         } else if (draft[r][c] === 1 && g.paintTo === 0) {
           draft[r][c] = 0;
-          changed = true;
+          changedCells.push({ r, c });
         }
         if (i === index) break;
       }
       g.lastIndex = index;
-      if (changed) {
+      if (changedCells.length > 0) {
         if (!g.historyPushed) {
           gestureDeps.current.pushHistory();
           g.historyPushed = true;
         }
         setCellsBoth(draft);
+        gestureDeps.current.applyXMarks(changedCells, g.paintTo);
         gestureDeps.current.buzz('light');
       }
     },
@@ -564,14 +932,21 @@ export default function GameScreen(props: Props) {
       if (longPressTimer.current) clearTimeout(longPressTimer.current);
       setPressedCell(null);
       setBoardActive(false);
-      if (!g || g.longPressed || g.mode === 'painting') {
+      if (!g || g.longPressed || g.mode === 'painting' || g.kind === 'mouse') {
         lastTapRef.current = null;
         return;
       }
       if (g.doubleTap) {
         lastTapRef.current = null;
         if (!g.historyPushed) gestureDeps.current.pushHistory();
-        gestureDeps.current.placeDog(g.startR, g.startC);
+        if (g.kind === 'draft') {
+          const draft = draftRef.current.map((row) => [...row]);
+          draft[g.startR][g.startC] = draft[g.startR][g.startC] === 2 ? 0 : 2;
+          setDraftBoth(draft);
+          playSfx('click');
+        } else {
+          gestureDeps.current.placeDog(g.startR, g.startC);
+        }
       } else {
         lastTapRef.current = { cell: key(g.startR, g.startC), time: Date.now() };
       }
@@ -586,10 +961,20 @@ export default function GameScreen(props: Props) {
     }),
   ).current;
 
+  const TOOL_LABEL: Record<ToolKind, string> = {
+    hint: 'gợi ý',
+    mouse: 'chuột kiểm tra',
+    heal: 'hồi tim',
+  };
+
+  /**
+   * Hoàn tác miễn phí, không hoàn tim (X đỏ giữ nguyên). Undo ngay sau khi
+   * dùng gợi ý/chỉ chỗ/công cụ thì hoàn lượt tương ứng (sửa bẫy cũ mục 7);
+   * undo hồi tim thì tim và X đỏ quay lại như trước khi hồi.
+   */
   const onUndo = () => {
     const snap = history.current.pop();
     if (!snap || status !== 'playing') return;
-    // X đỏ là thông tin đã trả bằng tim: hoàn tác không xóa được, tim không hoàn.
     const restored = snap.cells.map((row, r) =>
       row.map((cell, c) => (cellsRef.current[r][c] === 3 ? (3 as CellState) : cell)),
     );
@@ -597,39 +982,345 @@ export default function GameScreen(props: Props) {
     setLockedBoth(new Set(snap.locked));
     setScoreBoth(snap.score);
     setBonesBoth(new Set(snap.bones));
+    setComboBoth(snap.combo);
+    setStarCappedBoth(snap.starCapped);
+    setDraftBoth(snap.draft.map((row) => [...row]));
+    scoredXRef.current = new Set(snap.scoredX);
+    const redsStillThere = new Set<string>();
+    restored.forEach((row, r) =>
+      row.forEach((cell, c) => {
+        if (cell === 3) redsStillThere.add(key(r, c));
+      }),
+    );
+    const mergedRedOrder = [
+      ...snap.redOrder.filter((k) => redsStillThere.has(k)),
+      ...redOrderRef.current.filter(
+        (k) => redsStillThere.has(k) && !snap.redOrder.includes(k),
+      ),
+    ];
+    setRedOrderBoth(mergedRedOrder);
+    if (snap.refund === 'heal') {
+      setHeartsBoth(snap.hearts);
+      if (snap.hearts <= 0) setStatusBoth('lost');
+    }
+    if (snap.refund) {
+      props.onRefundTool(snap.refund);
+      showToast(`Đã hoàn tác và hoàn 1 lượt ${TOOL_LABEL[snap.refund]}.`);
+    }
+    setHintInfo(null);
+    setPraise(null);
+    setMouseModeBoth(false);
+    setMouseSelBoth(new Set());
     buzz('light');
+    playSfx('click');
   };
 
-  const placeHintDog = useCallback(() => {
-    const row = puzzle.solution.findIndex((c, r) => !locked.has(key(r, c)));
-    if (row === -1) return;
-    const c = puzzle.solution[row];
-    setLastTouched(key(row, c));
+  /** Hết lượt: xem quảng cáo thưởng để +1 lượt vào kho rồi dùng luôn. */
+  const earnToolViaAd = async (kind: ToolKind): Promise<boolean> => {
+    setAdBusy('Đang tải quảng cáo thưởng (bản demo)…');
+    const ok = await showRewardedAdStub(kind);
+    setAdBusy(null);
+    if (ok) {
+      props.onEarnTool(kind);
+      showToast(`Đã nhận +1 lượt ${TOOL_LABEL[kind]}!`);
+    }
+    return ok;
+  };
+
+  const exitToolModes = () => {
+    setDraftModeBoth(false);
+    setMouseModeBoth(false);
+    setMouseSelBoth(new Set());
+  };
+
+  // --- Mục 5: Gợi ý logic (giải thích + thực hiện nước suy luận) ---
+  const doHint = (): boolean => {
+    const hint = findLogicHint(puzzle, dogsList(), xList());
+    if (!hint) {
+      showToast('Không còn nước suy luận nào — thử Chỉ chỗ nhé!');
+      return false;
+    }
+    pushHistory('hint');
+    props.onConsumeTool('hint');
+    setStarCappedBoth(true);
+    setComboBoth(0);
+    exitToolModes();
+    playSfx('hint');
+    if (hint.kind === 'fix-x') {
+      const draft = cellsRef.current.map((row) => [...row]);
+      hint.cells.forEach(({ r, c }) => {
+        if (draft[r][c] === 1) draft[r][c] = 0;
+      });
+      setCellsBoth(draft);
+    } else if (hint.kind === 'eliminate') {
+      const draft = cellsRef.current.map((row) => [...row]);
+      hint.cells.forEach(({ r, c }) => {
+        if (draft[r][c] === 0) draft[r][c] = 1;
+        scoredXRef.current.add(key(r, c));
+      });
+      setCellsBoth(draft);
+    } else {
+      const { r, c } = hint.cells[0];
+      setLastTouched(key(r, c));
+      placeDog(r, c, { viaTool: true });
+    }
+    setHintInfo({
+      reason: `Gợi ý: ${hint.reason}`,
+      highlight: new Set(hint.highlight.map(({ r, c }) => key(r, c))),
+    });
+    return true;
+  };
+
+  const onHint = async () => {
+    if (status !== 'playing' || adBusy) return;
+    if (props.hints > 0) {
+      doHint();
+    } else if (await earnToolViaAd('hint')) {
+      doHint();
+    }
+  };
+
+  // --- Mục 5: Chỉ chỗ (đặt hộ 1 chó đúng ở vùng gần hoàn thành nhất) ---
+  const doLocate = (): boolean => {
+    const target = locateDogCell(puzzle, dogsList(), xList());
+    if (!target) {
+      showToast('Mọi chú chó đã về nhà rồi!');
+      return false;
+    }
+    pushHistory('hint');
+    props.onConsumeTool('hint');
+    setStarCappedBoth(true);
+    setComboBoth(0);
+    exitToolModes();
+    playSfx('hint');
+    setLastTouched(key(target.r, target.c));
+    // Nếu người chơi đã gạch X lên ô đáp án này, gỡ X trước khi đặt chó.
+    if (cellsRef.current[target.r][target.c] === 1) {
+      const draft = cellsRef.current.map((row) => [...row]);
+      draft[target.r][target.c] = 0;
+      setCellsBoth(draft);
+    }
+    placeDog(target.r, target.c, { viaTool: true });
+    const region = puzzle.regions[target.r][target.c];
+    const highlight = new Set<string>();
+    puzzle.regions.forEach((row, r) =>
+      row.forEach((g, c) => {
+        if (g === region) highlight.add(key(r, c));
+      }),
+    );
+    setHintInfo({
+      reason: 'Chỉ chỗ: một chú chó đã được đặt về đúng nhà trong vùng màu được tô sáng.',
+      highlight,
+    });
+    return true;
+  };
+
+  const onLocate = async () => {
+    if (status !== 'playing' || adBusy) return;
+    if (props.hints > 0) {
+      doLocate();
+    } else if (await earnToolViaAd('hint')) {
+      doLocate();
+    }
+  };
+
+  // --- Mục 7: Nháp (mở màn 11) ---
+  const onDraftTool = () => {
+    if (status !== 'playing' || adBusy) return;
+    if (!props.draftUnlocked) {
+      showToast(`Chế độ nháp mở khóa ở màn ${props.draftUnlockLevel}.`);
+      return;
+    }
+    const next = !draftMode;
+    setDraftModeBoth(next);
+    setMouseModeBoth(false);
+    setMouseSelBoth(new Set());
+    playSfx('click');
+    if (next) {
+      showToast('Đang nháp: chạm = X nháp, chạm đúp = chó nháp. Nháp không mất tim.');
+    }
+  };
+
+  const clearDraft = () => {
     pushHistory();
-    const draft = cells.map((rowArr) => [...rowArr]);
-    const bonesDraft = new Set(bonesGot);
-    const gained = applyCorrectDog(draft, row, c, bonesDraft);
-    const newLocked = new Set(locked);
-    newLocked.add(key(row, c));
-    const newScore = score + gained;
+    setDraftBoth(emptyDraft());
+    playSfx('erase');
+    showToast('Đã xóa toàn bộ nháp.');
+  };
+
+  /**
+   * Áp dụng nháp: X nháp thành X thật (tính điểm/combo như gạch tay),
+   * chó nháp đặt thật từng con — sai thì mất tim như đặt thường và dừng
+   * lại, phần nháp chưa áp dụng vẫn giữ nguyên.
+   */
+  const applyDraft = () => {
+    const draftMarks = draftRef.current;
+    const xCells: { r: number; c: number }[] = [];
+    const dogCells: { r: number; c: number }[] = [];
+    draftMarks.forEach((row, r) =>
+      row.forEach((mark, c) => {
+        if (mark === 1 && cellsRef.current[r][c] === 0) xCells.push({ r, c });
+        if (mark === 2 && !lockedRef.current.has(key(r, c))) dogCells.push({ r, c });
+      }),
+    );
+    if (xCells.length === 0 && dogCells.length === 0) {
+      showToast('Chưa có nháp nào để áp dụng.');
+      return;
+    }
+    pushHistory();
+    setDraftModeBoth(false);
+    const remaining = draftMarks.map((row) => [...row]);
+    if (xCells.length > 0) {
+      const draft = cellsRef.current.map((row) => [...row]);
+      xCells.forEach(({ r, c }) => {
+        draft[r][c] = 1;
+        remaining[r][c] = 0;
+      });
+      setCellsBoth(draft);
+      applyXMarks(xCells, 1);
+    }
+    let stopped = false;
+    for (const { r, c } of dogCells) {
+      if (statusRef.current !== 'playing') {
+        stopped = true;
+        break;
+      }
+      const placed = placeDog(r, c);
+      remaining[r][c] = 0;
+      if (!placed) {
+        stopped = true;
+        break;
+      }
+    }
+    setDraftBoth(remaining);
+    if (!stopped) showToast('Đã áp dụng nháp.');
+  };
+
+  // --- Mục 7: Chuột kiểm tra (mở màn 21, tối đa 3 ô) ---
+  const enterMouseMode = () => {
+    setDraftModeBoth(false);
+    setMouseModeBoth(true);
+    setMouseSelBoth(new Set());
+    playSfx('mouse');
+    showToast('Chọn tối đa 3 ô, rồi bấm Kiểm tra.');
+  };
+
+  const onMouseTool = async () => {
+    if (status !== 'playing' || adBusy) return;
+    if (!props.mouseUnlocked) {
+      showToast(`Chuột kiểm tra mở khóa ở màn ${props.mouseUnlockLevel}.`);
+      return;
+    }
+    if (mouseMode) {
+      setMouseModeBoth(false);
+      setMouseSelBoth(new Set());
+      return;
+    }
+    if (props.mouseTools > 0) {
+      enterMouseMode();
+    } else if (await earnToolViaAd('mouse')) {
+      enterMouseMode();
+    }
+  };
+
+  const confirmMouse = () => {
+    const sel = [...mouseSelRef.current].map((k) => {
+      const [r, c] = k.split(',').map(Number);
+      return { r, c };
+    });
+    if (sel.length === 0) {
+      showToast('Hãy chọn ít nhất 1 ô để chuột kiểm tra.');
+      return;
+    }
+    pushHistory('mouse');
+    props.onConsumeTool('mouse');
+    setStarCappedBoth(true);
+    setComboBoth(0);
+    setMouseModeBoth(false);
+    setMouseSelBoth(new Set());
+    playSfx('mouse');
+    const draft = cellsRef.current.map((row) => [...row]);
+    const bonesDraft = new Set(bonesRef.current);
+    const bonesBefore = bonesDraft.size;
+    const newLocked = new Set(lockedRef.current);
+    let gained = 0;
+    let dogsFound = 0;
+    let emptyFound = 0;
+    // Ô trống chắc chắn trước, để bậc điểm của chó tìm thấy tính đúng.
+    sel.forEach(({ r, c }) => {
+      if (puzzle.solution[r] !== c) {
+        draft[r][c] = 4;
+        scoredXRef.current.add(key(r, c));
+        emptyFound++;
+      }
+    });
+    setCellsBoth(draft.map((row) => [...row]));
+    sel.forEach(({ r, c }) => {
+      if (puzzle.solution[r] !== c) return;
+      const tier = tierForDogPlacement(puzzle, dogsList(), xList(), r, c);
+      gained += applyCorrectDog(draft, r, c, bonesDraft, DOG_POINTS_BY_TIER[tier]);
+      newLocked.add(key(r, c));
+      dogsFound++;
+      // Cập nhật gương để chó tiếp theo (nếu có) tính bậc trên bàn mới.
+      setCellsBoth(draft.map((row) => [...row]));
+      setLockedBoth(new Set(newLocked));
+    });
+    const newScore = scoreRef.current + gained;
     setCellsBoth(draft);
     setLockedBoth(newLocked);
     setBonesBoth(bonesDraft);
     setScoreBoth(newScore);
-    showToast('Gợi ý: một chú chó đã về đúng nhà!');
-    finishIfWon(newLocked.size, newScore, bonesDraft.size, hearts);
-  }, [puzzle.solution, locked, cells, bonesGot, score, hearts, pushHistory, applyCorrectDog, finishIfWon, showToast]);
+    if (dogsFound > 0) playSfx('dog');
+    if (bonesDraft.size > bonesBefore) playSfx('bone');
+    setHintInfo({
+      reason: `Chuột kiểm tra: ${dogsFound} ô có chó, ${emptyFound} ô chắc chắn trống (X xanh).`,
+      highlight: new Set(sel.map(({ r, c }) => key(r, c))),
+    });
+    finishIfWon(newLocked.size, newScore, bonesDraft.size, heartsRef.current);
+  };
 
-  const onHint = async () => {
-    if (status !== 'playing' || adBusy) return;
-    if (props.premium || props.hints > 0) {
-      if (!props.premium) props.onConsumeHint();
-      placeHintDog();
-    } else {
-      setAdBusy('Đang tải quảng cáo thưởng (bản demo)…');
-      const ok = await showRewardedAdStub('hint');
-      setAdBusy(null);
-      if (ok) placeHintDog();
+  // --- Mục 7: Hồi tim (mở màn 31) ---
+  const doHeal = () => {
+    pushHistory('heal');
+    props.onConsumeTool('heal');
+    setStarCappedBoth(true);
+    setComboBoth(0);
+    exitToolModes();
+    const order = [...redOrderRef.current];
+    const lastRed = order.pop();
+    if (lastRed) {
+      const [r, c] = lastRed.split(',').map(Number);
+      const draft = cellsRef.current.map((row) => [...row]);
+      if (draft[r][c] === 3) draft[r][c] = 0;
+      setCellsBoth(draft);
+      setRedOrderBoth(order);
+    }
+    const heartsNow = Math.min(3, heartsRef.current + 1);
+    setHeartsBoth(heartsNow);
+    if (statusRef.current === 'lost') setStatusBoth('playing');
+    playSfx('heal');
+    buzz('success');
+    showToast(`Đã hồi 1 tim và xóa X đỏ gần nhất. Còn ${heartsNow} tim.`);
+  };
+
+  const onHeal = async () => {
+    if ((status !== 'playing' && status !== 'lost') || adBusy) return;
+    if (!props.healUnlocked) {
+      showToast(`Hồi tim mở khóa ở màn ${props.healUnlockLevel}.`);
+      return;
+    }
+    if (redOrderRef.current.length === 0) {
+      showToast('Chưa có lỗi nào trong màn — Hồi tim chỉ dùng khi đã đặt sai.');
+      return;
+    }
+    if (heartsRef.current >= 3) {
+      showToast('Tim đã đầy, chưa cần hồi tim.');
+      return;
+    }
+    if (props.healTools > 0) {
+      doHeal();
+    } else if (await earnToolViaAd('heal')) {
+      doHeal();
     }
   };
 
@@ -644,40 +1335,67 @@ export default function GameScreen(props: Props) {
     setDoubled(false);
     setLastTouched(null);
     setPressedCell(null);
+    setComboBoth(0);
+    setStarCappedBoth(false);
+    setRedOrderBoth([]);
+    setDraftModeBoth(false);
+    setDraftBoth(emptyDraft());
+    setMouseModeBoth(false);
+    setMouseSelBoth(new Set());
+    setHintInfo(null);
+    setPraise(null);
+    setRevivesUsed(0);
+    scoredXRef.current = new Set();
     lastTapRef.current = null;
     boneWarnedRef.current = new Set();
     setFlyingBones([]);
     setBoardNonce((x) => x + 1);
     history.current = [];
     winReported.current = false;
+    playSfx('click');
   };
 
+  // --- Mục 12: cứu hộ quảng cáo +2 tim, tối đa 2 lần/màn, Premium không
+  // còn cứu hộ miễn phí (quà công cụ ngày thay thế). ---
   const revive = async () => {
-    if (props.premium) {
-      setHeartsBoth(AD_CONFIG.reviveHearts);
-      setStatusBoth('playing');
-      showToast('Premium: cứu hộ miễn phí!');
-      return;
-    }
+    if (revivesUsed >= AD_CONFIG.reviveMaxPerLevel || adBusy) return;
     setAdBusy('Đang tải quảng cáo thưởng (bản demo)…');
     const ok = await showRewardedAdStub('revive');
     setAdBusy(null);
     if (ok) {
+      const used = revivesUsed + 1;
+      setRevivesUsed(used);
+      setStarCappedBoth(true);
+      setComboBoth(0);
       setHeartsBoth(AD_CONFIG.reviveHearts);
       setStatusBoth('playing');
-      showToast(`Đã nhận thêm ${AD_CONFIG.reviveHearts} tim!`);
+      playSfx('heal');
+      showToast(
+        `Đã nhận thêm ${AD_CONFIG.reviveHearts} tim (cứu hộ ${used}/${AD_CONFIG.reviveMaxPerLevel}).`,
+      );
     }
+  };
+
+  // --- Mục 8+12: nhân đôi điểm lưu thật vào kỷ lục; Premium miễn phí. ---
+  const applyDouble = () => {
+    const next = scoreRef.current * 2;
+    setScoreBoth(next);
+    setDoubled(true);
+    props.onScoreDoubled(next);
+    playSfx('bone');
+    showToast('Điểm đã nhân đôi và lưu vào kỷ lục!');
   };
 
   const doubleScore = async () => {
     if (doubled || adBusy) return;
+    if (props.premium) {
+      applyDouble();
+      return;
+    }
     setAdBusy('Đang tải quảng cáo thưởng (bản demo)…');
     const ok = await showRewardedAdStub('double-score');
     setAdBusy(null);
-    if (ok) {
-      setScoreBoth(scoreRef.current * 2);
-      setDoubled(true);
-    }
+    if (ok) applyDouble();
   };
 
   const pressNext = async () => {
@@ -692,7 +1410,7 @@ export default function GameScreen(props: Props) {
 
   const mm = String(Math.floor(elapsed / 60)).padStart(2, '0');
   const ss = String(elapsed % 60).padStart(2, '0');
-  const stars = hearts >= 3 ? 3 : hearts === 2 ? 2 : 1;
+  const stars = starsFor(hearts, starCapped);
   const levelMatch = props.title.match(/^Màn\s+(.+)$/);
   const headerLabel = levelMatch ? 'Màn' : 'Thử thách';
   const headerValue = levelMatch ? levelMatch[1] : 'Hôm nay';
@@ -798,6 +1516,12 @@ export default function GameScreen(props: Props) {
             <Text style={styles.pillText}>
               {mm}:{ss}
             </Text>
+            {combo >= 2 && (
+              <>
+                <View style={styles.pillDivider} />
+                <Text style={[styles.pillText, styles.comboText]}>Combo ×{combo}</Text>
+              </>
+            )}
           </View>
         </Entrance>
 
@@ -843,6 +1567,7 @@ export default function GameScreen(props: Props) {
               ))}
             </View>
             <View
+              testID="board"
               style={[styles.board, { width: boardSize, height: boardSize }]}
               {...panResponder.panHandlers}
             >
@@ -861,6 +1586,9 @@ export default function GameScreen(props: Props) {
                         boneCollected={bonesGot.has(k)}
                         selected={lastTouched === k}
                         pressed={pressedCell === k}
+                        draft={draftCells[r][c]}
+                        hintHighlight={hintInfo?.highlight.has(k) ?? false}
+                        mouseSelected={mouseSel.has(k)}
                         celebrate={status === 'won'}
                         entranceDelay={(r + c) * 24}
                       />
@@ -869,6 +1597,16 @@ export default function GameScreen(props: Props) {
                 </View>
               ))}
 
+              {praise && (
+                <PraisePop
+                  key={praise.id}
+                  text={praise.text}
+                  points={praise.points}
+                  left={praise.c * cellSize + cellSize / 2}
+                  top={praise.r * cellSize}
+                  onDone={() => setPraise(null)}
+                />
+              )}
               {flyingBones.map((flight) => (
                 <FlyingBoneView
                   key={flight.id}
@@ -882,22 +1620,91 @@ export default function GameScreen(props: Props) {
           </View>
         </Entrance>
 
+        {hintInfo && (
+          <View style={styles.hintBanner}>
+            <HintIconSmall />
+            <Text style={styles.hintBannerText}>{hintInfo.reason}</Text>
+          </View>
+        )}
+
+        {draftMode && (
+          <View style={styles.modeBar}>
+            <Text style={styles.modeBarText}>
+              Đang nháp — không mất tim, không tính điểm. Chó nháp khi áp dụng tính như đặt thật.
+            </Text>
+            <View style={styles.modeBarRow}>
+              <GhostButton label="Áp dụng nháp" onPress={applyDraft} />
+              <GhostButton label="Xóa nháp" onPress={clearDraft} />
+              <GhostButton label="Thoát nháp" onPress={() => setDraftModeBoth(false)} />
+            </View>
+          </View>
+        )}
+
+        {mouseMode && (
+          <View style={styles.modeBar}>
+            <Text style={styles.modeBarText}>
+              Chuột kiểm tra: đã chọn {mouseSel.size}/3 ô. Ô có chó sẽ lật chó đúng, ô trống thành
+              X xanh chắc chắn.
+            </Text>
+            <View style={styles.modeBarRow}>
+              <GhostButton label={`Kiểm tra (${mouseSel.size}/3)`} onPress={confirmMouse} />
+              <GhostButton
+                label="Hủy"
+                onPress={() => {
+                  setMouseModeBoth(false);
+                  setMouseSelBoth(new Set());
+                }}
+              />
+            </View>
+          </View>
+        )}
+
         {toast && <Toast key={toast} message={toast} />}
 
         <Entrance delay={210} style={styles.fullWidth}>
           <View style={styles.toolbar}>
             <ToolButton
               label="Gợi ý"
-              badge={props.premium ? '∞' : String(props.hints)}
+              badge={String(props.hints)}
               onPress={onHint}
               icon={<HintIcon />}
+            />
+            <ToolButton
+              label="Chỉ chỗ"
+              badge={String(props.hints)}
+              onPress={onLocate}
+              icon={<LocateIcon />}
+            />
+            <ToolButton
+              label={props.draftUnlocked ? 'Nháp' : `Nháp\nMàn ${props.draftUnlockLevel}`}
+              active={draftMode}
+              locked={!props.draftUnlocked}
+              onPress={onDraftTool}
+              icon={<DraftIcon active={draftMode} />}
+            />
+            <ToolButton
+              label={props.mouseUnlocked ? 'Chuột' : `Chuột\nMàn ${props.mouseUnlockLevel}`}
+              badge={props.mouseUnlocked ? String(props.mouseTools) : undefined}
+              active={mouseMode}
+              locked={!props.mouseUnlocked}
+              onPress={onMouseTool}
+              icon={<MouseIcon active={mouseMode} />}
+            />
+          </View>
+          <View style={[styles.toolbar, styles.toolbarSecond]}>
+            <ToolButton
+              label={props.healUnlocked ? 'Hồi tim' : `Hồi tim\nMàn ${props.healUnlockLevel}`}
+              badge={props.healUnlocked ? String(props.healTools) : undefined}
+              locked={!props.healUnlocked}
+              onPress={onHeal}
+              icon={<HealIcon />}
             />
             <ToolButton label="Hoàn tác" onPress={onUndo} icon={<UndoIcon />} />
             <ToolButton label="Chơi lại" onPress={restart} icon={<RestartIcon />} />
             <ToolButton
               label={
                 !props.autoXUnlocked
-                  ? `Tự X • Màn ${props.autoXUnlockLevel}`
+                  ? `Tự X\nMàn ${props.autoXUnlockLevel}`
                   : props.settings.autoX
                     ? 'Tự X: Bật'
                     : 'Tự X: Tắt'
@@ -965,9 +1772,39 @@ export default function GameScreen(props: Props) {
                   </Text>
                 </AnimatedPressable>
               </View>
+              {(
+                [
+                  ['music', 'Nhạc nền', 'Vòng piano nhẹ, tạm dừng khi quảng cáo hiện.'],
+                  ['sfx', 'Hiệu ứng', 'Tiếng đánh X, đặt chó, khen combo…'],
+                ] as const
+              ).map(([settingKey, label, hint]) => (
+                <View key={settingKey} style={styles.settingsRow}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.settingsLabel}>{label}</Text>
+                    <Text style={styles.settingsHint}>{hint}</Text>
+                  </View>
+                  <AnimatedPressable
+                    onPress={() => props.onToggleSetting(settingKey)}
+                    style={[
+                      styles.togglePill,
+                      props.settings[settingKey] && styles.togglePillActive,
+                    ]}
+                    innerStyle={styles.togglePillInner}
+                    accessibilityLabel={`Bật hoặc tắt ${label.toLowerCase()}`}
+                  >
+                    <Text
+                      style={[
+                        styles.togglePillText,
+                        props.settings[settingKey] && styles.togglePillTextActive,
+                      ]}
+                    >
+                      {props.settings[settingKey] ? 'Bật' : 'Tắt'}
+                    </Text>
+                  </AnimatedPressable>
+                </View>
+              ))}
               <Text style={styles.settingsHint}>
-                Âm thanh: {props.settings.sound ? 'Bật' : 'Tắt'} • Rung:{' '}
-                {props.settings.haptics ? 'Bật' : 'Tắt'} (đổi ở màn hình chính)
+                Rung: {props.settings.haptics ? 'Bật' : 'Tắt'} (đổi ở màn hình chính)
               </Text>
             </View>
             <ChunkyButton
@@ -999,14 +1836,25 @@ export default function GameScreen(props: Props) {
             </IdleBob>
             <Text style={styles.modalTitle}>Hết tim rồi!</Text>
             <Text style={styles.modalText}>
-              Còn {n - locked.size} chú chó chưa về nhà. Xem quảng cáo để nhận thêm{' '}
-              {AD_CONFIG.reviveHearts} tim và chơi tiếp bàn này?
+              Còn {n - locked.size} chú chó chưa về nhà.
+              {revivesUsed < AD_CONFIG.reviveMaxPerLevel
+                ? ` Xem quảng cáo để nhận thêm ${AD_CONFIG.reviveHearts} tim và chơi tiếp bàn này? (Cứu hộ tối đa ${AD_CONFIG.reviveMaxPerLevel} lần/màn, đã dùng ${revivesUsed}.)`
+                : ' Đã dùng hết lượt cứu hộ quảng cáo của màn này.'}
             </Text>
-            <ChunkyButton
-              label={props.premium ? 'Cứu hộ miễn phí (Premium)' : `Xem quảng cáo, +${AD_CONFIG.reviveHearts} tim`}
-              onPress={revive}
-              style={styles.modalPrimary}
-            />
+            {revivesUsed < AD_CONFIG.reviveMaxPerLevel && (
+              <ChunkyButton
+                label={`Xem quảng cáo, +${AD_CONFIG.reviveHearts} tim`}
+                onPress={revive}
+                style={styles.modalPrimary}
+              />
+            )}
+            {props.healUnlocked && props.healTools > 0 && redOrder.length > 0 && (
+              <GhostButton
+                label={`Hồi tim (còn ${props.healTools} lượt)`}
+                onPress={onHeal}
+                wide
+              />
+            )}
             <GhostButton label="Chơi lại từ đầu" onPress={restart} wide />
             <GhostButton label="Về màn hình chính" onPress={props.onExit} wide />
           </ModalCard>
@@ -1037,9 +1885,19 @@ export default function GameScreen(props: Props) {
             <Text style={styles.modalText}>
               Điểm: {score} • Thời gian: {mm}:{ss} • Tim còn: {hearts}
               {'\n'}Xương vàng: {bonesGot.size}/{puzzle.bones.length}
+              {starCapped ? '\nĐã dùng công cụ/cứu hộ: màn này tối đa 2 sao.' : ''}
+              {doubled ? '\nĐiểm đã nhân đôi và lưu vào kỷ lục.' : ''}
             </Text>
             {!doubled && (
-              <GhostButton label="Xem quảng cáo, nhân đôi điểm" onPress={doubleScore} wide />
+              <GhostButton
+                label={
+                  props.premium
+                    ? 'Nhân đôi điểm (Premium miễn phí)'
+                    : 'Xem quảng cáo, nhân đôi điểm'
+                }
+                onPress={doubleScore}
+                wide
+              />
             )}
             {props.onNext && (
               <ChunkyButton label="Màn tiếp theo ›" onPress={pressNext} style={styles.modalPrimary} />
@@ -1144,6 +2002,142 @@ function AutoXIcon({ active }: { active: boolean }) {
   );
 }
 
+function HintIconSmall() {
+  return (
+    <Svg width={20} height={20} viewBox="0 0 100 100">
+      <Path
+        d="M50 8 C68 8 82 22 82 40 C82 52 75 60 68 67 C64 71 62 75 62 80 H38 C38 75 36 71 32 67 C25 60 18 52 18 40 C18 22 32 8 50 8 Z"
+        fill="#EBC27A"
+      />
+      <Path d="M38 84 H62 M41 92 H59" stroke="#9A7B6E" strokeWidth="7" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+function LocateIcon() {
+  return (
+    <Svg width={32} height={32} viewBox="0 0 100 100">
+      <Circle cx="50" cy="42" r="26" fill="none" stroke={COLORS.accent} strokeWidth="8" />
+      <Circle cx="50" cy="42" r="9" fill={COLORS.accent} />
+      <Path
+        d="M50 6 V20 M50 64 V78 M14 42 H28 M72 42 H86"
+        stroke={COLORS.accent}
+        strokeWidth="8"
+        strokeLinecap="round"
+      />
+      <Path d="M34 88 C40 80 60 80 66 88" fill="none" stroke={COLORS.muted} strokeWidth="7" strokeLinecap="round" />
+    </Svg>
+  );
+}
+
+function DraftIcon({ active }: { active: boolean }) {
+  const stroke = active ? COLORS.greenDark : COLORS.muted;
+  return (
+    <Svg width={32} height={32} viewBox="0 0 100 100">
+      <Path
+        d="M22 78 L28 56 L66 18 C72 12 82 12 88 18 C94 24 94 34 88 40 L50 78 Z"
+        fill={active ? '#DDEADF' : '#F4EDE4'}
+        stroke={stroke}
+        strokeWidth="6"
+        strokeLinejoin="round"
+      />
+      <Path d="M58 26 L80 48" stroke={stroke} strokeWidth="6" strokeLinecap="round" />
+      <Path d="M18 90 H58" stroke={stroke} strokeWidth="7" strokeLinecap="round" strokeDasharray="2 10" />
+    </Svg>
+  );
+}
+
+function MouseIcon({ active }: { active: boolean }) {
+  const body = active ? '#B9D2BE' : '#D8C6B4';
+  return (
+    <Svg width={34} height={34} viewBox="0 0 100 100">
+      <Circle cx="30" cy="30" r="15" fill={body} />
+      <Circle cx="70" cy="30" r="15" fill={body} />
+      <Circle cx="30" cy="30" r="7" fill="#F0A6BA" />
+      <Circle cx="70" cy="30" r="7" fill="#F0A6BA" />
+      <Path
+        d="M50 24 C70 24 84 42 84 62 C84 80 68 90 50 90 C32 90 16 80 16 62 C16 42 30 24 50 24 Z"
+        fill={body}
+      />
+      <Circle cx="38" cy="56" r="5" fill={COLORS.ink} />
+      <Circle cx="62" cy="56" r="5" fill={COLORS.ink} />
+      <Path d="M44 72 C47 69 53 69 56 72 C53 76 47 76 44 72 Z" fill="#D66A6A" />
+      <Path
+        d="M14 68 H30 M86 68 H70 M18 80 L32 74 M82 80 L68 74"
+        stroke={COLORS.muted}
+        strokeWidth="4"
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
+
+function HealIcon() {
+  return (
+    <Svg width={32} height={32} viewBox="0 0 100 100">
+      <Path
+        d="M50 88 C22 66 12 50 12 34 C12 20 22 12 34 12 C42 12 48 16 50 22 C52 16 58 12 66 12 C78 12 88 20 88 34 C88 50 78 66 50 88 Z"
+        fill="#F0A6BA"
+      />
+      <Path
+        d="M50 34 V62 M36 48 H64"
+        stroke="#FFFFFF"
+        strokeWidth="11"
+        strokeLinecap="round"
+      />
+    </Svg>
+  );
+}
+
+/** Chữ khen combo bay lên từ ô vừa chơi đúng (mục 8). */
+function PraisePop({
+  text,
+  points,
+  left,
+  top,
+  onDone,
+}: {
+  text: string;
+  points: number;
+  left: number;
+  top: number;
+  onDone: () => void;
+}) {
+  const v = useRef(new Animated.Value(0)).current;
+  useEffect(() => {
+    Animated.timing(v, {
+      toValue: 1,
+      duration: 1150,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start(({ finished }) => {
+      if (finished) onDone();
+    });
+    // One-shot animation.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  return (
+    <Animated.View
+      pointerEvents="none"
+      style={[
+        styles.praisePop,
+        {
+          left: left - 70,
+          top,
+          opacity: v.interpolate({ inputRange: [0, 0.15, 0.75, 1], outputRange: [0, 1, 1, 0] }),
+          transform: [
+            { translateY: v.interpolate({ inputRange: [0, 1], outputRange: [6, -52] }) },
+            { scale: v.interpolate({ inputRange: [0, 0.25, 1], outputRange: [0.7, 1.12, 1] }) },
+          ],
+        },
+      ]}
+    >
+      <Text style={styles.praiseText}>{text}</Text>
+      <Text style={styles.praisePoints}>+{points}</Text>
+    </Animated.View>
+  );
+}
+
 function ToolButton({
   label,
   icon,
@@ -1224,6 +2218,7 @@ function GhostButton({
   return (
     <AnimatedPressable
       onPress={onPress}
+      accessibilityLabel={label}
       style={[styles.ghostBtn, wide && styles.ghostBtnWide]}
       innerStyle={styles.ghostInner}
     >
@@ -1264,6 +2259,9 @@ interface BoardCellProps {
   boneCollected: boolean;
   selected: boolean;
   pressed: boolean;
+  draft: DraftCell;
+  hintHighlight: boolean;
+  mouseSelected: boolean;
   celebrate: boolean;
   entranceDelay: number;
 }
@@ -1333,13 +2331,34 @@ const BoardCell = React.memo(function BoardCell(props: BoardCellProps) {
           },
         ]}
       >
+        {props.hintHighlight && (
+          <View style={[styles.tileHint, { borderRadius: radius }]} />
+        )}
         {highlighted && <View style={[styles.tileSelection, { borderRadius: radius }]} />}
         {wrong && <View style={[styles.tileWrong, { borderRadius: radius }]} />}
+        {props.mouseSelected && (
+          <View style={[styles.tileMouse, { borderRadius: radius }]} />
+        )}
 
         {props.cell === 1 && (
           <XMark size={props.size * 0.5} faint={props.isBone} />
         )}
         {wrong && <XMark size={props.size * 0.58} red />}
+        {props.cell === 4 && <XMark size={props.size * 0.55} certain />}
+        {props.cell === 0 && props.draft === 1 && (
+          <>
+            <View style={[styles.tileDraft, { borderRadius: radius }]} />
+            <XMark size={props.size * 0.44} draft />
+          </>
+        )}
+        {props.cell === 0 && props.draft === 2 && (
+          <>
+            <View style={[styles.tileDraft, { borderRadius: radius }]} />
+            <View style={styles.draftDog}>
+              <DogSilhouette variant={props.region} size={props.size * 0.72} />
+            </View>
+          </>
+        )}
         {props.isBone && props.cell !== 2 && (
           <BoneMarker size={props.size * 0.66} collected={props.boneCollected} />
         )}
@@ -1357,10 +2376,14 @@ function XMark({
   size,
   faint = false,
   red = false,
+  certain = false,
+  draft = false,
 }: {
   size: number;
   faint?: boolean;
   red?: boolean;
+  certain?: boolean;
+  draft?: boolean;
 }) {
   const v = useRef(new Animated.Value(0)).current;
   useEffect(() => {
@@ -1372,7 +2395,7 @@ function XMark({
         position: 'absolute',
         opacity: v.interpolate({
           inputRange: [0, 1],
-          outputRange: [0, faint ? 0.45 : 1],
+          outputRange: [0, faint ? 0.45 : draft ? 0.75 : 1],
         }),
         transform: [
           { scale: v.interpolate({ inputRange: [0, 1], outputRange: [0.35, 1] }) },
@@ -1383,7 +2406,9 @@ function XMark({
       <Svg width={size} height={size} viewBox="0 0 100 100">
         <Path
           d="M25 25 L75 75 M75 25 L25 75"
-          stroke={red ? COLORS.red : '#FFFFFF'}
+          stroke={
+            red ? COLORS.red : certain ? '#2F7D6B' : draft ? '#64748F' : '#FFFFFF'
+          }
           strokeWidth={red ? 17 : 14}
           strokeLinecap="round"
         />
@@ -1782,6 +2807,7 @@ const styles = StyleSheet.create({
   pillDivider: { width: 1, height: 24, backgroundColor: COLORS.border },
   boneCounter: { flexDirection: 'row', alignItems: 'center', gap: 4 },
   pillText: { fontSize: 14, fontWeight: '800', color: COLORS.ink },
+  comboText: { color: COLORS.accentDark },
   rulesCard: {
     marginTop: 14,
     width: '100%',
@@ -1897,6 +2923,38 @@ const styles = StyleSheet.create({
     borderColor: 'rgba(255,255,255,0.95)',
     backgroundColor: 'rgba(255,255,255,0.10)',
   },
+  tileHint: {
+    position: 'absolute',
+    top: 1,
+    left: 1,
+    right: 1,
+    bottom: 1,
+    borderWidth: 3,
+    borderColor: '#E0B34A',
+    backgroundColor: 'rgba(224,179,74,0.22)',
+  },
+  tileMouse: {
+    position: 'absolute',
+    top: 1,
+    left: 1,
+    right: 1,
+    bottom: 1,
+    borderWidth: 3,
+    borderColor: '#2F7D6B',
+    backgroundColor: 'rgba(47,125,107,0.18)',
+  },
+  tileDraft: {
+    position: 'absolute',
+    top: 2,
+    left: 2,
+    right: 2,
+    bottom: 2,
+    borderWidth: 2,
+    borderStyle: 'dashed',
+    borderColor: 'rgba(100,116,143,0.85)',
+    backgroundColor: 'rgba(255,255,255,0.28)',
+  },
+  draftDog: { position: 'absolute', opacity: 0.55, alignItems: 'center', justifyContent: 'center' },
   tileWrong: {
     position: 'absolute',
     top: 0,
@@ -1937,6 +2995,57 @@ const styles = StyleSheet.create({
     fontWeight: '800',
     color: COLORS.goldDark,
   },
+  hintBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    marginTop: 13,
+    borderRadius: 18,
+    backgroundColor: '#FFF7E8',
+    borderWidth: 1,
+    borderColor: '#EFE0C8',
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    width: '100%',
+    maxWidth: 520,
+  },
+  hintBannerText: { flex: 1, color: COLORS.ink, fontSize: 13.5, fontWeight: '700', lineHeight: 18 },
+  modeBar: {
+    marginTop: 13,
+    borderRadius: 18,
+    backgroundColor: COLORS.card,
+    borderWidth: 1,
+    borderColor: COLORS.border,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    width: '100%',
+    maxWidth: 520,
+    gap: 9,
+  },
+  modeBarText: { color: COLORS.muted, fontSize: 13, fontWeight: '700', lineHeight: 18, textAlign: 'center' },
+  modeBarRow: { flexDirection: 'row', justifyContent: 'center', gap: 8, flexWrap: 'wrap' },
+  praisePop: {
+    position: 'absolute',
+    zIndex: 40,
+    width: 140,
+    alignItems: 'center',
+  },
+  praiseText: {
+    fontSize: 21,
+    fontWeight: '900',
+    color: COLORS.accentDark,
+    textShadowColor: 'rgba(255,255,255,0.9)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
+  praisePoints: {
+    fontSize: 15,
+    fontWeight: '900',
+    color: COLORS.goldDark,
+    textShadowColor: 'rgba(255,255,255,0.9)',
+    textShadowOffset: { width: 0, height: 1 },
+    textShadowRadius: 4,
+  },
   toast: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -1952,16 +3061,17 @@ const styles = StyleSheet.create({
   toolbar: {
     flexDirection: 'row',
     justifyContent: 'space-around',
-    gap: 10,
+    gap: 8,
     marginTop: 18,
     width: '100%',
     maxWidth: 520,
     alignSelf: 'center',
   },
-  toolWrap: { alignItems: 'center', gap: 7, minWidth: 76 },
+  toolbarSecond: { marginTop: 12 },
+  toolWrap: { alignItems: 'center', gap: 6, minWidth: 68 },
   toolBtn: {
-    width: 68,
-    height: 68,
+    width: 60,
+    height: 60,
     borderRadius: 999,
     backgroundColor: COLORS.card,
     borderWidth: 1,
@@ -2002,7 +3112,7 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     borderColor: COLORS.bg,
   },
-  toolLabel: { fontSize: 13, fontWeight: '700', color: COLORS.ink, textAlign: 'center' },
+  toolLabel: { fontSize: 12.5, lineHeight: 15, fontWeight: '700', color: COLORS.ink, textAlign: 'center' },
   ghostBtn: {
     minHeight: 50,
     borderRadius: 999,

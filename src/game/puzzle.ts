@@ -733,6 +733,343 @@ class LogicSolver {
     }
   }
 
+  /** Build a solver state from the player's board (dogs placed + X marks). */
+  stateFrom(
+    dogs: { r: number; c: number }[],
+    excluded: { r: number; c: number }[],
+  ): LogicState {
+    const st = this.freshState();
+    for (const d of dogs) this.place(st, d.r, d.c, false);
+    for (const x of excluded) {
+      if (st.placed[x.r] !== x.c) this.eliminate(st, x.r, x.c, false);
+    }
+    return st;
+  }
+
+  /**
+   * Find the lowest-tier reasoning step available in this state, for the
+   * Hint tool (đợt 2 mục 5). Returns the move plus a truthful Vietnamese
+   * explanation: tiers 1–3 are explained concretely, tier 4 is labelled
+   * "chuỗi suy luận" instead of inventing a reason.
+   */
+  findStep(st: LogicState): HintStep | null {
+    if (st.contra) return null;
+    const cell = (r: number, c: number) => ({ r, c });
+
+    // --- Tier 1: single candidate in a row / column / region.
+    for (let r = 0; r < this.n; r++) {
+      if (st.placed[r] !== -1) continue;
+      const cs = this.candidatesInRow(st, r);
+      if (cs.length === 1) {
+        return {
+          kind: 'place',
+          tier: 1,
+          cells: [cell(r, cs[0])],
+          highlight: [...Array(this.n).keys()].map((c) => cell(r, c)),
+          reason: `Hàng ${r + 1} chỉ còn một ô khả thi — chú chó của hàng này phải ở ô được đánh dấu.`,
+        };
+      }
+    }
+    for (let c = 0; c < this.n; c++) {
+      if (st.placedCol[c]) continue;
+      const rows: number[] = [];
+      for (let r = 0; r < this.n; r++) if (this.isCand(st, r, c)) rows.push(r);
+      if (rows.length === 1) {
+        return {
+          kind: 'place',
+          tier: 1,
+          cells: [cell(rows[0], c)],
+          highlight: [...Array(this.n).keys()].map((r) => cell(r, c)),
+          reason: `Cột ${c + 1} chỉ còn một ô khả thi — chú chó của cột này phải ở ô được đánh dấu.`,
+        };
+      }
+    }
+    for (let g = 0; g < this.n; g++) {
+      if (st.placedReg[g]) continue;
+      const cs = this.regionCells[g].filter((x) => this.isCand(st, x.r, x.c));
+      if (cs.length === 1) {
+        return {
+          kind: 'place',
+          tier: 1,
+          cells: [cs[0]],
+          highlight: this.regionCells[g],
+          reason:
+            'Vùng màu được tô sáng chỉ còn một ô khả thi — chú chó của vùng này phải ở ô được đánh dấu.',
+        };
+      }
+    }
+
+    // --- Tier 2: region↔line pointing / claiming.
+    for (let g = 0; g < this.n; g++) {
+      if (st.placedReg[g]) continue;
+      const cs = this.regionCells[g].filter((x) => this.isCand(st, x.r, x.c));
+      if (cs.length < 2) continue;
+      const rows = new Set(cs.map((x) => x.r));
+      const cols = new Set(cs.map((x) => x.c));
+      if (rows.size === 1) {
+        const r = cs[0].r;
+        const elim = [...Array(this.n).keys()]
+          .filter((c) => this.regions[r][c] !== g && this.isCand(st, r, c))
+          .map((c) => cell(r, c));
+        if (elim.length > 0) {
+          return {
+            kind: 'eliminate',
+            tier: 2,
+            cells: elim,
+            highlight: this.regionCells[g],
+            reason: `Mọi ô khả thi của vùng màu được tô sáng đều nằm trên hàng ${r + 1}, nên các ô còn lại của hàng đó gạch X được.`,
+          };
+        }
+      }
+      if (cols.size === 1) {
+        const c = cs[0].c;
+        const elim = [...Array(this.n).keys()]
+          .filter((r) => this.regions[r][c] !== g && this.isCand(st, r, c))
+          .map((r) => cell(r, c));
+        if (elim.length > 0) {
+          return {
+            kind: 'eliminate',
+            tier: 2,
+            cells: elim,
+            highlight: this.regionCells[g],
+            reason: `Mọi ô khả thi của vùng màu được tô sáng đều nằm trong cột ${c + 1}, nên các ô còn lại của cột đó gạch X được.`,
+          };
+        }
+      }
+    }
+    for (let r = 0; r < this.n; r++) {
+      if (st.placed[r] !== -1) continue;
+      const cs = this.candidatesInRow(st, r);
+      const regs = new Set(cs.map((c) => this.regions[r][c]));
+      if (regs.size === 1 && cs.length >= 2) {
+        const g = this.regions[r][cs[0]];
+        const elim = this.regionCells[g].filter(
+          (x) => x.r !== r && this.isCand(st, x.r, x.c),
+        );
+        if (elim.length > 0) {
+          return {
+            kind: 'eliminate',
+            tier: 2,
+            cells: elim,
+            highlight: [...Array(this.n).keys()].map((c) => cell(r, c)),
+            reason: `Mọi ô khả thi của hàng ${r + 1} đều thuộc cùng một vùng màu, nên phần còn lại của vùng đó gạch X được.`,
+          };
+        }
+      }
+    }
+    for (let c = 0; c < this.n; c++) {
+      if (st.placedCol[c]) continue;
+      const rows: number[] = [];
+      for (let r = 0; r < this.n; r++) if (this.isCand(st, r, c)) rows.push(r);
+      const regs = new Set(rows.map((r) => this.regions[r][c]));
+      if (regs.size === 1 && rows.length >= 2) {
+        const g = this.regions[rows[0]][c];
+        const elim = this.regionCells[g].filter(
+          (x) => x.c !== c && this.isCand(st, x.r, x.c),
+        );
+        if (elim.length > 0) {
+          return {
+            kind: 'eliminate',
+            tier: 2,
+            cells: elim,
+            highlight: [...Array(this.n).keys()].map((r) => cell(r, c)),
+            reason: `Mọi ô khả thi của cột ${c + 1} đều thuộc cùng một vùng màu, nên phần còn lại của vùng đó gạch X được.`,
+          };
+        }
+      }
+    }
+
+    // --- Tier 3a: locked sets between two unit types.
+    type UnitType = 'row' | 'col' | 'region';
+    const unitName: Record<UnitType, string> = {
+      row: 'hàng',
+      col: 'cột',
+      region: 'vùng màu',
+    };
+    const unitCells = (type: UnitType, id: number): { r: number; c: number }[] => {
+      if (type === 'row') return [...Array(this.n).keys()].map((c) => ({ r: id, c }));
+      if (type === 'col') return [...Array(this.n).keys()].map((r) => ({ r, c: id }));
+      return this.regionCells[id];
+    };
+    const unitPlaced = (type: UnitType, id: number): boolean =>
+      type === 'row' ? st.placed[id] !== -1 : type === 'col' ? st.placedCol[id] : st.placedReg[id];
+    const otherId = (type: UnitType, r: number, c: number): number =>
+      type === 'row' ? r : type === 'col' ? c : this.regions[r][c];
+    const types: UnitType[] = ['row', 'col', 'region'];
+    for (const aType of types) {
+      for (const bType of types) {
+        if (aType === bType) continue;
+        const open = [...Array(this.n).keys()].filter((id) => !unitPlaced(aType, id));
+        const othersOf = new Map<number, Set<number>>();
+        for (const id of open) {
+          const s = new Set<number>();
+          for (const x of unitCells(aType, id)) {
+            if (this.isCand(st, x.r, x.c)) s.add(otherId(bType, x.r, x.c));
+          }
+          othersOf.set(id, s);
+        }
+        for (let k = 2; k <= Math.min(4, open.length - 1); k++) {
+          const subset: number[] = [];
+          let found: HintStep | null = null;
+          const visit = (start: number): void => {
+            if (found) return;
+            if (subset.length === k) {
+              const union = new Set<number>();
+              subset.forEach((id) => othersOf.get(id)!.forEach((x) => union.add(x)));
+              if (union.size !== k) return;
+              if (subset.some((id) => othersOf.get(id)!.size === 0)) return;
+              const inSubset = new Set(subset);
+              const elim: { r: number; c: number }[] = [];
+              for (const id of open) {
+                if (inSubset.has(id)) continue;
+                for (const x of unitCells(aType, id)) {
+                  if (union.has(otherId(bType, x.r, x.c)) && this.isCand(st, x.r, x.c)) {
+                    elim.push(x);
+                  }
+                }
+              }
+              if (elim.length === 0) return;
+              const highlight: { r: number; c: number }[] = [];
+              subset.forEach((id) =>
+                unitCells(aType, id).forEach((x) => {
+                  if (this.isCand(st, x.r, x.c)) highlight.push(x);
+                }),
+              );
+              found = {
+                kind: 'eliminate',
+                tier: 3,
+                cells: elim,
+                highlight,
+                reason: `${k} ${unitName[aType]} được tô sáng chỉ còn chỗ trong ${k} ${unitName[bType]}, nên các ô khả thi còn lại trong những ${unitName[bType]} đó gạch X được.`,
+              };
+              return;
+            }
+            for (let i = start; i < open.length && !found; i++) {
+              subset.push(open[i]);
+              visit(i + 1);
+              subset.pop();
+            }
+          };
+          visit(0);
+          if (found) return found;
+        }
+      }
+    }
+
+    // --- Tier 3b: adjacency intersection.
+    const units: { cells: { r: number; c: number }[]; desc: string }[] = [];
+    for (let r = 0; r < this.n; r++) {
+      if (st.placed[r] === -1) {
+        units.push({
+          cells: this.candidatesInRow(st, r).map((c) => ({ r, c })),
+          desc: `hàng ${r + 1}`,
+        });
+      }
+    }
+    for (let c = 0; c < this.n; c++) {
+      if (st.placedCol[c]) continue;
+      const cells: { r: number; c: number }[] = [];
+      for (let r = 0; r < this.n; r++) if (this.isCand(st, r, c)) cells.push({ r, c });
+      units.push({ cells, desc: `cột ${c + 1}` });
+    }
+    for (let g = 0; g < this.n; g++) {
+      if (!st.placedReg[g]) {
+        units.push({
+          cells: this.regionCells[g].filter((x) => this.isCand(st, x.r, x.c)),
+          desc: 'vùng màu được tô sáng',
+        });
+      }
+    }
+    for (const unit of units) {
+      const cands = unit.cells;
+      if (cands.length < 2) continue;
+      const candSet = new Set(cands.map((x) => x.r * this.n + x.c));
+      let common: Set<number> | null = null;
+      for (const x of cands) {
+        const neigh = new Set<number>();
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            if (dr === 0 && dc === 0) continue;
+            const a = x.r + dr;
+            const b = x.c + dc;
+            if (a >= 0 && a < this.n && b >= 0 && b < this.n) neigh.add(a * this.n + b);
+          }
+        }
+        common =
+          common === null
+            ? neigh
+            : new Set<number>([...(common as Set<number>)].filter((key: number) => neigh.has(key)));
+        if (common.size === 0) break;
+      }
+      if (!common) continue;
+      const elim = [...(common as Set<number>)]
+        .filter((key) => !candSet.has(key))
+        .map((key) => cell(Math.floor(key / this.n), key % this.n))
+        .filter((x) => this.isCand(st, x.r, x.c));
+      if (elim.length > 0) {
+        return {
+          kind: 'eliminate',
+          tier: 3,
+          cells: elim,
+          highlight: cands,
+          reason: `Ô sắp gạch X chạm mọi ô khả thi của ${unit.desc} — chó không được chạm nhau, nên ô đó không thể có chó.`,
+        };
+      }
+    }
+
+    // --- Tier 4: contradiction chain (labelled, not dressed up).
+    const probes: { r: number; c: number; unitSize: number }[] = [];
+    for (let r = 0; r < this.n; r++) {
+      if (st.placed[r] !== -1) continue;
+      const cs = this.candidatesInRow(st, r);
+      cs.forEach((c) => probes.push({ r, c, unitSize: cs.length }));
+    }
+    probes.sort((a, b) => a.unitSize - b.unitSize);
+    for (const p of probes) {
+      if (!this.isCand(st, p.r, p.c)) continue;
+      const trial = this.clone(st);
+      this.place(trial, p.r, p.c, false);
+      this.propagate(trial, 3, false);
+      if (trial.contra) {
+        return {
+          kind: 'eliminate',
+          tier: 4,
+          cells: [cell(p.r, p.c)],
+          highlight: [cell(p.r, p.c)],
+          reason:
+            'Chuỗi suy luận: thử đặt chó vào ô được đánh dấu sẽ dẫn tới mâu thuẫn, nên ô đó gạch X được.',
+        };
+      }
+    }
+    for (const p of probes) {
+      if (!this.isCand(st, p.r, p.c)) continue;
+      const trial = this.clone(st);
+      this.eliminate(trial, p.r, p.c, false);
+      this.propagate(trial, 3, false);
+      if (trial.contra) {
+        return {
+          kind: 'place',
+          tier: 4,
+          cells: [cell(p.r, p.c)],
+          highlight: [cell(p.r, p.c)],
+          reason:
+            'Chuỗi suy luận: nếu ô được đánh dấu không có chó thì bàn không còn cách giải, nên chó phải ở đó.',
+        };
+      }
+    }
+    return null;
+  }
+
+  /** Lowest tier whose propagation places the dog at (r,c) from this state. */
+  tierToPlace(st: LogicState, r: number, c: number): LogicTier {
+    for (const tier of [1, 2, 3, 4] as LogicTier[]) {
+      const trial = this.clone(st);
+      this.propagate(trial, tier, false);
+      if (!trial.contra && trial.placed[r] === c) return tier;
+    }
+    return 4;
+  }
+
   run(maxTier: LogicTier): { solved: boolean; placed: number[] } {
     const st = this.freshState();
     this.propagate(st, maxTier, true);
@@ -1066,4 +1403,114 @@ export function dailyPuzzle(date: Date): Puzzle {
 export function dateKey(date: Date): string {
   const p = (x: number) => String(x).padStart(2, '0');
   return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())}`;
+}
+
+// ---------------------------------------------------------------------------
+// Hint / Locate / move-difficulty (đợt 2 mục 5 + 8) — reuse the logic solver
+// on the player's actual board state.
+// ---------------------------------------------------------------------------
+
+export interface HintStep {
+  /** fix-x: remove wrong X marks; place: put a dog; eliminate: mark X cells. */
+  kind: 'fix-x' | 'place' | 'eliminate';
+  /** Solver tier of the step; 0 = fixing a wrong X. */
+  tier: 0 | LogicTier;
+  /** Cells the step acts on. */
+  cells: { r: number; c: number }[];
+  /** Cells to highlight while explaining (the region/line involved). */
+  highlight: { r: number; c: number }[];
+  /** One-line Vietnamese explanation, always true for the step performed. */
+  reason: string;
+}
+
+/**
+ * The next logic hint for the player's board. Wrong X marks (X on a solution
+ * cell) are repaired first; otherwise the lowest-tier reasoning step the
+ * solver can find is returned with its explanation.
+ */
+export function findLogicHint(
+  puzzle: Puzzle,
+  dogs: { r: number; c: number }[],
+  xMarks: { r: number; c: number }[],
+): HintStep | null {
+  const dogSet = new Set(dogs.map((d) => d.r * puzzle.size + d.c));
+  const wrongX = xMarks.filter(
+    (x) => puzzle.solution[x.r] === x.c && !dogSet.has(x.r * puzzle.size + x.c),
+  );
+  if (wrongX.length > 0) {
+    return {
+      kind: 'fix-x',
+      tier: 0,
+      cells: wrongX,
+      highlight: wrongX,
+      reason:
+        wrongX.length === 1
+          ? 'Có một dấu X đang gạch lên ô đáp án — gợi ý đã xóa dấu X sai đó cho bạn.'
+          : `Có ${wrongX.length} dấu X đang gạch lên ô đáp án — gợi ý đã xóa các dấu X sai đó cho bạn.`,
+    };
+  }
+  const solver = new LogicSolver(puzzle.size, puzzle.regions);
+  const st = solver.stateFrom(dogs, xMarks);
+  return solver.findStep(st);
+}
+
+/**
+ * Difficulty tier of placing the (correct) dog at (r,c) from the player's
+ * current board — drives the score for that move (mục 8). Wrong X marks are
+ * ignored so a stray X never inflates or blocks the estimate.
+ */
+export function tierForDogPlacement(
+  puzzle: Puzzle,
+  dogs: { r: number; c: number }[],
+  xMarks: { r: number; c: number }[],
+  r: number,
+  c: number,
+): LogicTier {
+  const cleanX = xMarks.filter((x) => puzzle.solution[x.r] !== x.c);
+  const solver = new LogicSolver(puzzle.size, puzzle.regions);
+  const st = solver.stateFrom(dogs, cleanX);
+  if (st.contra) return 2;
+  return solver.tierToPlace(st, r, c);
+}
+
+/**
+ * Locate tool: pick the unplaced dog whose region is closest to resolved
+ * (fewest remaining candidates), so the free dog opens the hardest knot.
+ */
+export function locateDogCell(
+  puzzle: Puzzle,
+  dogs: { r: number; c: number }[],
+  xMarks: { r: number; c: number }[],
+): { r: number; c: number } | null {
+  const n = puzzle.size;
+  const dogRows = new Set(dogs.map((d) => d.r));
+  const dogCols = new Set(dogs.map((d) => d.c));
+  const dogRegs = new Set(dogs.map((d) => puzzle.regions[d.r][d.c]));
+  const xSet = new Set(xMarks.map((x) => x.r * n + x.c));
+  const isCandidate = (r: number, c: number): boolean => {
+    if (xSet.has(r * n + c)) return false;
+    if (dogRows.has(r) || dogCols.has(c) || dogRegs.has(puzzle.regions[r][c])) return false;
+    return !dogs.some((d) => Math.abs(d.r - r) <= 1 && Math.abs(d.c - c) <= 1);
+  };
+  let best: { r: number; c: number; score: number } | null = null;
+  for (let r = 0; r < n; r++) {
+    if (dogRows.has(r)) continue;
+    const c = puzzle.solution[r];
+    const g = puzzle.regions[r][c];
+    let regionCands = 0;
+    let regionSize = 0;
+    for (let i = 0; i < n; i++) {
+      for (let j = 0; j < n; j++) {
+        if (puzzle.regions[i][j] !== g) continue;
+        regionSize++;
+        if (isCandidate(i, j)) regionCands++;
+      }
+    }
+    let rowCands = 0;
+    for (let j = 0; j < n; j++) if (isCandidate(r, j)) rowCands++;
+    // Fewer candidates left = harder/more valuable to reveal.
+    const score = regionCands * 100 + rowCands * 10 + regionSize;
+    if (!best || score < best.score) best = { r, c, score };
+  }
+  return best ? { r: best.r, c: best.c } : null;
 }

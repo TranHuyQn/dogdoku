@@ -13,15 +13,23 @@ import {
   SparkleIcon,
 } from '../components/ui';
 import { difficultyForLevel, sizeForLevel } from '../game/puzzle';
-import { AUTO_X_UNLOCK_LEVEL, isAutoXUnlocked, type Progress } from '../storage';
+import {
+  AUTO_X_UNLOCK_LEVEL,
+  DRAFT_UNLOCK_LEVEL,
+  HEAL_UNLOCK_LEVEL,
+  isAutoXUnlocked,
+  MOUSE_UNLOCK_LEVEL,
+  type Progress,
+} from '../storage';
 
 interface Props {
   progress: Progress;
   dailyDoneToday: boolean;
+  premiumGiftNotice?: string | null;
   onPlayLevel: (level: number) => void;
   onPlayDaily: () => void;
   onOpenPaywall: () => void;
-  onToggleSetting: (key: 'sound' | 'haptics' | 'autoX') => void;
+  onToggleSetting: (key: 'music' | 'sfx' | 'haptics' | 'autoX') => void;
 }
 
 export const TOTAL_LEVELS = 60;
@@ -124,9 +132,13 @@ export default function HomeScreen(props: Props) {
                 <SparkleIcon size={22} />
               </View>
               <Text style={styles.cardText}>
-                Gói năm hoặc mua đứt xóa quảng cáo. Quảng cáo xen kẽ có trần rõ ràng: tối đa 1 lần
-                mỗi 3 màn, chỉ từ màn 10.
+                {p.monetization.premium
+                  ? 'Không quảng cáo xen kẽ, quà công cụ mỗi ngày, nhân đôi điểm miễn phí.'
+                  : 'Premium: bỏ quảng cáo xen kẽ, quà công cụ hằng ngày, nhân đôi điểm miễn phí. Quảng cáo xen kẽ có trần rõ ràng: tối đa 1 lần mỗi 3 màn, chỉ từ màn 10.'}
               </Text>
+              {props.premiumGiftNotice && (
+                <Text style={styles.streak}>{props.premiumGiftNotice}</Text>
+              )}
             </AnimatedPressable>
           </View>
         </Entrance>
@@ -139,6 +151,12 @@ export default function HomeScreen(props: Props) {
             <Stat label="Xương vàng" value={`${p.stats.bonesCollected}`} />
             <Stat label="Điểm cao nhất" value={`${p.stats.bestScore}`} />
             <Stat label="Thời gian chơi" value={`${Math.floor(p.stats.totalTimeSec / 60)} phút`} />
+            <Text style={styles.toolsLine}>
+              Công cụ: gợi ý/chỉ chỗ {p.hints} lượt • chuột {p.tools.mouse} • hồi tim{' '}
+              {p.tools.heal}
+              {'\n'}Mở khóa: nháp màn {DRAFT_UNLOCK_LEVEL} • tự X màn {AUTO_X_UNLOCK_LEVEL} •
+              chuột màn {MOUSE_UNLOCK_LEVEL} • hồi tim màn {HEAL_UNLOCK_LEVEL}
+            </Text>
           </View>
         </Entrance>
 
@@ -170,10 +188,16 @@ export default function HomeScreen(props: Props) {
         <Text style={styles.sectionTitle}>Cài đặt</Text>
         <View style={styles.settingsCard}>
           <SettingRow
-            label="Âm thanh"
-            hint="Bật/tắt hiệu ứng âm thanh (asset gốc sẽ bổ sung trước khi lên store)"
-            value={p.settings.sound}
-            onToggle={() => props.onToggleSetting('sound')}
+            label="Nhạc nền"
+            hint="Vòng piano nhẹ gốc của Dogdoku, tạm dừng khi quảng cáo hiện"
+            value={p.settings.music}
+            onToggle={() => props.onToggleSetting('music')}
+          />
+          <SettingRow
+            label="Hiệu ứng âm thanh"
+            hint="Đánh X, đặt chó, khen combo, thắng màn…"
+            value={p.settings.sfx}
+            onToggle={() => props.onToggleSetting('sfx')}
           />
           <SettingRow
             label="Rung"
@@ -381,6 +405,15 @@ const styles = StyleSheet.create({
   stat: { width: '33.33%', alignItems: 'center', paddingVertical: 7 },
   statValue: { fontSize: 20, fontWeight: '800', color: COLORS.ink },
   statLabel: { fontSize: 12, fontWeight: '700', color: COLORS.muted },
+  toolsLine: {
+    width: '100%',
+    textAlign: 'center',
+    fontSize: 12.5,
+    lineHeight: 18,
+    fontWeight: '700',
+    color: COLORS.muted,
+    paddingTop: 6,
+  },
   sectionTitle: {
     fontSize: 21,
     fontWeight: '800',

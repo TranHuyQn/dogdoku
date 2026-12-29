@@ -7,10 +7,24 @@ export interface LevelRecord {
   bones: number;
 }
 
+/** Kho lượt công cụ (đợt 2 mục 5 + 7): gợi ý/chỉ chỗ dùng chung `hints`. */
+export type ToolKind = 'hint' | 'mouse' | 'heal';
+
+export interface ToolInventory {
+  mouse: number;
+  heal: number;
+}
+
+/** Trần kho lượt: quà ngày/streak/quảng cáo không tích vô hạn. */
+export const TOOL_CAPS: Record<ToolKind, number> = { hint: 20, mouse: 9, heal: 9 };
+
 export interface Progress {
   unlockedLevel: number;
   completed: Record<string, LevelRecord>;
+  /** Lượt gợi ý logic + chỉ chỗ dùng chung. */
   hints: number;
+  /** Lượt chuột kiểm tra / hồi tim (đợt 2 mục 7). */
+  tools: ToolInventory;
   daily: {
     lastCompletedKey: string | null;
     streak: number;
@@ -24,21 +38,37 @@ export interface Progress {
     bonesCollected: number;
     bestScore: number;
   };
-  settings: { sound: boolean; haptics: boolean; autoX: boolean };
-  monetization: { premium: boolean; removeAds: boolean };
+  settings: {
+    /** Legacy toggle âm thanh chung (trước đợt 2); giữ để migration. */
+    sound: boolean;
+    /** Nhạc nền riêng (đợt 2 mục 4). */
+    music: boolean;
+    /** Hiệu ứng riêng (đợt 2 mục 4). */
+    sfx: boolean;
+    haptics: boolean;
+    autoX: boolean;
+  };
+  monetization: {
+    premium: boolean;
+    removeAds: boolean;
+    /** Ngày gần nhất đã nhận quà công cụ Premium (yyyy-mm-dd). */
+    premiumGiftKey: string | null;
+  };
 }
 
 export const DEFAULT_PROGRESS: Progress = {
   unlockedLevel: 1,
   completed: {},
   hints: 5,
+  // Người chơi cũ (chưa có trường tools) nhận sẵn 2 + 2 lượt khi migration.
+  tools: { mouse: 2, heal: 2 },
   daily: { lastCompletedKey: null, streak: 0, bestStreak: 0, completedKeys: [] },
   stats: { played: 0, won: 0, totalTimeSec: 0, bonesCollected: 0, bestScore: 0 },
   // Tự X mặc định TẮT (đợt 1): người chơi học gạch X thủ công/vuốt trước,
   // tiện ích mở khóa ở màn AUTO_X_UNLOCK_LEVEL. Dữ liệu cũ giữ nguyên:
   // loadProgress vẫn đọc settings.autoX đã lưu, App chỉ áp dụng khi đã mở khóa.
-  settings: { sound: true, haptics: true, autoX: false },
-  monetization: { premium: false, removeAds: false },
+  settings: { sound: true, music: true, sfx: true, haptics: true, autoX: false },
+  monetization: { premium: false, removeAds: false, premiumGiftKey: null },
 };
 
 const KEY = 'dogdoku.progress.v1';
@@ -48,12 +78,22 @@ export async function loadProgress(): Promise<Progress> {
     const raw = await AsyncStorage.getItem(KEY);
     if (!raw) return structuredCloneSafe(DEFAULT_PROGRESS);
     const parsed = JSON.parse(raw) as Partial<Progress>;
+    const settings = { ...DEFAULT_PROGRESS.settings, ...(parsed.settings ?? {}) };
+    // Migration toggle âm thanh cũ (đợt 2 mục 4): dữ liệu trước đợt 2 chỉ có
+    // `sound` — nhạc và hiệu ứng thừa hưởng đúng trạng thái cũ đó.
+    if (parsed.settings && parsed.settings.music === undefined) {
+      settings.music = settings.sound;
+    }
+    if (parsed.settings && parsed.settings.sfx === undefined) {
+      settings.sfx = settings.sound;
+    }
     return {
       ...structuredCloneSafe(DEFAULT_PROGRESS),
       ...parsed,
+      tools: { ...DEFAULT_PROGRESS.tools, ...(parsed.tools ?? {}) },
       daily: { ...DEFAULT_PROGRESS.daily, ...(parsed.daily ?? {}) },
       stats: { ...DEFAULT_PROGRESS.stats, ...(parsed.stats ?? {}) },
-      settings: { ...DEFAULT_PROGRESS.settings, ...(parsed.settings ?? {}) },
+      settings,
       monetization: { ...DEFAULT_PROGRESS.monetization, ...(parsed.monetization ?? {}) },
     };
   } catch {
@@ -73,24 +113,91 @@ function structuredCloneSafe<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
 
-/** Streak milestone gifts (light-touch retention, per phase-1 lessons). */
-export function streakGift(streak: number): number {
-  if (streak === 4) return 2; // +2 hints on day 4
-  if (streak === 7) return 5; // +5 hints on day 7
-  if (streak > 7 && streak % 7 === 0) return 5;
-  return 0;
+/** Cộng lượt công cụ vào kho, tôn trọng trần. Trả về số lượt thật đã cộng. */
+export function grantTool(p: Progress, kind: ToolKind, amount: number): number {
+  if (kind === 'hint') {
+    const before = p.hints;
+    p.hints = Math.min(TOOL_CAPS.hint, p.hints + amount);
+    return p.hints - before;
+  }
+  const before = p.tools[kind];
+  p.tools[kind] = Math.min(TOOL_CAPS[kind], p.tools[kind] + amount);
+  return p.tools[kind] - before;
+}
+
+/** Trừ 1 lượt công cụ; false nếu kho đã hết. */
+export function consumeTool(p: Progress, kind: ToolKind): boolean {
+  if (kind === 'hint') {
+    if (p.hints <= 0) return false;
+    p.hints -= 1;
+    return true;
+  }
+  if (p.tools[kind] <= 0) return false;
+  p.tools[kind] -= 1;
+  return true;
+}
+
+/**
+ * Quà streak daily (mục 7: kho lượt kiếm qua streak). Ngày 4: +2 gợi ý
+ * +1 chuột; ngày 7 và mỗi 7 ngày sau: +5 gợi ý +1 chuột +1 hồi tim.
+ */
+export function streakGift(streak: number): Partial<Record<ToolKind, number>> {
+  if (streak === 4) return { hint: 2, mouse: 1 };
+  if (streak >= 7 && streak % 7 === 0) return { hint: 5, mouse: 1, heal: 1 };
+  return {};
+}
+
+/**
+ * Quà công cụ hằng ngày của Premium (đợt 2 mục 12): +1 gợi ý, +1 chuột,
+ * +1 hồi tim mỗi ngày mở app, có trần kho. Trả về quà đã cấp (rỗng nếu
+ * hôm nay đã nhận hoặc không phải Premium). Sửa trực tiếp trên bản sao
+ * progress được truyền vào.
+ */
+export function claimPremiumDailyGift(
+  p: Progress,
+  todayKey: string,
+): Partial<Record<ToolKind, number>> {
+  if (!p.monetization.premium) return {};
+  if (p.monetization.premiumGiftKey === todayKey) return {};
+  p.monetization.premiumGiftKey = todayKey;
+  const granted: Partial<Record<ToolKind, number>> = {};
+  (['hint', 'mouse', 'heal'] as ToolKind[]).forEach((kind) => {
+    const n = grantTool(p, kind, 1);
+    if (n > 0) granted[kind] = n;
+  });
+  return granted;
 }
 
 /** Mốc mở khóa tiện ích "Tự đánh dấu X" (đợt 1, mục 6). */
 export const AUTO_X_UNLOCK_LEVEL = 15;
+
+/** Mốc mở khóa công cụ (đợt 2, mục 7). */
+export const DRAFT_UNLOCK_LEVEL = 11;
+export const MOUSE_UNLOCK_LEVEL = 21;
+export const HEAL_UNLOCK_LEVEL = 31;
+
+function reachedLevel(
+  p: Pick<Progress, 'unlockedLevel' | 'completed'>,
+  level: number,
+): boolean {
+  return p.unlockedLevel >= level || p.completed[String(level - 1)] !== undefined;
+}
 
 /**
  * Đã mở khóa Tự X chưa: tới màn 15 (unlockedLevel >= 15) hoặc đã qua màn 14.
  * Người chơi cũ đã qua mốc này được tính là đã mở, tiến trình không mất.
  */
 export function isAutoXUnlocked(p: Pick<Progress, 'unlockedLevel' | 'completed'>): boolean {
-  return (
-    p.unlockedLevel >= AUTO_X_UNLOCK_LEVEL ||
-    p.completed[String(AUTO_X_UNLOCK_LEVEL - 1)] !== undefined
-  );
+  return reachedLevel(p, AUTO_X_UNLOCK_LEVEL);
+}
+
+/** Công cụ mốc: người cũ đã qua mốc tính là đã mở (mục 7). */
+export function isDraftUnlocked(p: Pick<Progress, 'unlockedLevel' | 'completed'>): boolean {
+  return reachedLevel(p, DRAFT_UNLOCK_LEVEL);
+}
+export function isMouseUnlocked(p: Pick<Progress, 'unlockedLevel' | 'completed'>): boolean {
+  return reachedLevel(p, MOUSE_UNLOCK_LEVEL);
+}
+export function isHealUnlocked(p: Pick<Progress, 'unlockedLevel' | 'completed'>): boolean {
+  return reachedLevel(p, HEAL_UNLOCK_LEVEL);
 }

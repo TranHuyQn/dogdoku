@@ -16,14 +16,43 @@ sản phẩm ở `phan-tich-meowdoku.md` (giai đoạn 1).
   theo trạng thái ô bắt đầu (khóa trục vuốt, chống vuốt chéo nhầm).
   Đặt chó sai: chó biến mất, ô thành X đỏ vĩnh viễn trong màn, mất 1 tim
   (3 tim/màn); hết tim có thể xem quảng cáo thưởng (stub) để nhận thêm
-  2 tim chơi tiếp, hoặc chơi lại.
-- Có gợi ý (đặt sẵn một chú chó đúng), hoàn tác (undo — không xóa X đỏ,
-  không hoàn tim), chơi lại. Tự đánh dấu X quanh chó đúng là tiện ích
-  mặc định tắt, mở khóa khi tới màn 15 (trước mốc nút hiện khóa kèm mốc mở).
+  2 tim chơi tiếp (tối đa 2 lần cứu hộ/màn), dùng lượt Hồi tim, hoặc chơi lại.
+- Công cụ (đợt 2, 29/12/2026): **Gợi ý logic** dùng solver theo bậc — sửa X
+  gạch nhầm lên ô đáp án trước, rồi thực hiện nước suy luận bậc thấp nhất
+  kèm tô sáng vùng/hàng và một dòng lý do tiếng Việt (bậc chuỗi sâu ghi rõ
+  "chuỗi suy luận"); **Chỉ chỗ** đặt hộ 1 chó đúng ở vùng gần hoàn thành
+  nhất. Hai công cụ dùng chung kho lượt gợi ý. Mở khóa theo mốc: **Nháp**
+  màn 11 (X/chó nháp mờ, áp dụng hoặc xóa; nháp không mất tim/không tính
+  điểm, chó nháp khi áp dụng tính như đặt thật), **Chuột kiểm tra** màn 21
+  (kiểm tra tối đa 3 ô chọn: ô trống thành X xanh chắc chắn, ô đáp án lật
+  chó đúng), **Hồi tim** màn 31 (hồi 1 tim + xóa X đỏ gần nhất, chỉ khi đã
+  có lỗi trong màn). Trước mốc nút hiện khóa kèm mốc mở. Kho lượt kiếm qua
+  streak daily, quảng cáo thưởng (stub) và quà Premium hằng ngày, có trần
+  kho (gợi ý 20, chuột/hồi tim 9). Hoàn tác miễn phí, không hoàn tim;
+  undo sau gợi ý/chỉ chỗ/công cụ hoàn lại lượt tương ứng. Tự đánh dấu X
+  quanh chó đúng là tiện ích mặc định tắt, mở khóa khi tới màn 15.
+- Điểm v2 (đợt 2): chó đúng theo bậc suy luận của nước đi (bậc 1: 10,
+  bậc 2: 25, bậc 3: 45, bậc 4: 70) + combo chuỗi hành động đúng liên tiếp
+  (X đúng +1 và nối combo, chó đúng cộng thưởng combo trần +20; đặt sai/X
+  lên ô đáp án/dùng công cụ làm đứt combo) + chữ khen leo thang bay lên
+  (Tốt lắm → Giỏi quá → Xuất sắc → Đỉnh cao → Huyền thoại) kèm âm thanh
+  khen theo bậc. Xương vàng +50 giữ nguyên, cộng vào trình diễn/combo.
+  Thưởng thời gian hạ xuống mức phụ (trần 50), tim còn +30/tim. Sao theo
+  tim còn, nhưng dùng gợi ý/chỉ chỗ/công cụ/cứu hộ trong màn thì tối đa
+  2 sao. Nhân đôi điểm khi thắng lưu thật vào kỷ lục màn + điểm cao nhất.
+  **Kỷ lục điểm cũ (v1) giữ nguyên** trong storage, không quy đổi — điểm v2
+  và v1 không so trực tiếp được với nhau.
+- Âm thanh gốc (đợt 2): vòng piano nhẹ 51 giây (giai điệu gốc, âm lượng
+  thấp) + hiệu ứng đánh X/xóa X/đặt chó/sai/gợi ý/thắng/nhặt xương/chuột/
+  hồi tim/khen combo 5 bậc, toàn bộ tổng hợp bằng
+  `scripts/generate-audio.py` (không tải mạng, không asset game khác),
+  phát qua expo-audio. Tắt nhạc/tắt hiệu ứng riêng (toggle âm thanh cũ
+  được migration sang cả hai), nhạc tạm dừng khi quảng cáo stub hiện.
 - 60 màn mở khóa tuần tự, cỡ tăng chậm: 4×4 (màn 1–2) → 5×5 (3–5) → 6×6
   (6–9) → trộn 6–7 → 7–8 → 8–9, 9×9 đầu tiên ở màn 29. Màn 1–10 là seed
   tuyển chọn kiểu tutorial. Daily puzzle (bàn mới mỗi ngày, cỡ 6–8 theo
-  thứ) + streak + quà gợi ý mốc ngày 4 (+2) và ngày 7 (+5, lặp mỗi 7 ngày).
+  thứ) + streak + quà công cụ mốc ngày 4 (+2 gợi ý, +1 chuột) và ngày 7
+  (+5 gợi ý, +1 chuột, +1 hồi tim, lặp mỗi 7 ngày).
 - Chơi offline hoàn toàn; tiến trình/thống kê/cài đặt lưu bằng AsyncStorage.
 
 ## Twist: Xương vàng
@@ -117,22 +146,26 @@ Chưa nối SDK quảng cáo/thanh toán thật. Toàn bộ điểm đặt + c�
 `src/monetization.ts`, UI paywall ở `src/screens/PaywallScreen.tsx`:
 
 - **Premium 1 năm** (giá gốc Mỹ 9,99 USD/năm; Việt Nam 99.000đ/năm, dùng thử
-  miễn phí 7 ngày): không quảng cáo xen kẽ, gợi ý không giới hạn, cứu tim
-  miễn phí, huy hiệu Premium. Gói neo chính trên paywall.
+  miễn phí 7 ngày): không quảng cáo xen kẽ, **quà công cụ hằng ngày**
+  (+1 gợi ý, +1 chuột, +1 hồi tim khi mở app, có trần kho), **nhân đôi
+  điểm miễn phí** không xem quảng cáo, huy hiệu Premium. Gói neo chính
+  trên paywall. (Đợt 2 bỏ gợi ý/cứu tim vô hạn để không mất áp lực chơi;
+  cứu hộ vẫn qua quảng cáo thưởng +2 tim, tối đa 2 lần/màn, Premium cũng vậy.)
 - **Premium 1 tháng** (1,99 USD/tháng; Việt Nam 19.000đ/tháng): cùng quyền
   lợi, cho người muốn thử ngắn hạn. Không bán gói tuần (churn và review xấu).
 - **Remove Ads mua đứt** (14,99 USD; Việt Nam 149.000đ một lần, bằng 1,5 lần
   giá Premium năm) — thứ đối thủ không có.
 - Giá Việt Nam đặt tay ở mức ~38% giá Mỹ theo sức mua, KHÔNG để store tự quy
   đổi tỷ giá; căn cứ và toán tiền ở `nghien-cuu-gia.md`.
-- **Quảng cáo thưởng** (người chơi chủ động bấm): cứu +2 tim khi hết tim,
-  nhận gợi ý khi hết lượt, nhân đôi điểm khi thắng.
+- **Quảng cáo thưởng** (người chơi chủ động bấm): cứu +2 tim khi hết tim
+  (tối đa 2 lần/màn), nhận +1 lượt công cụ khi hết kho, nhân đôi điểm khi
+  thắng (Premium nhân đôi miễn phí).
 - **Quảng cáo xen kẽ có trần trung thực**: chỉ từ màn 10, tối đa 1 lần mỗi
   3 màn, cách nhau ít nhất 180 giây; Premium/Remove Ads tắt hẳn. Trần này
   ghi công khai ngay trên paywall và màn hình chính.
 - Mua/khôi phục trong v1 là stub: bấm mua chỉ bật cờ entitlement local và hiện
-  ghi chú "bản demo". Âm thanh cũng là toggle lưu được nhưng chưa có asset
-  gốc (rung dùng expo-haptics thật trên thiết bị).
+  ghi chú "bản demo". Âm thanh gốc đã có từ đợt 2 (expo-audio, asset tổng
+  hợp trong `assets/audio/`); rung dùng expo-haptics thật trên thiết bị.
 
 ## Việc còn thiếu trước khi lên store
 
@@ -154,9 +187,9 @@ Huy đã có sẵn tài khoản Google Play developer và Apple Developer. Còn 
 5. **Privacy**: privacy policy URL, khai Data safety (Play) / App Privacy
    (Apple) — hiện app không thu thập dữ liệu, nhưng AdMob/RevenueCat sẽ thay
    đổi khai báo này.
-6. Bổ sung asset âm thanh gốc (toggle đã sẵn), kiểm thử trên thiết bị thật
-   Android + iOS (rung, AsyncStorage, hiệu năng bàn 9×9), và cân nhắc thêm
-   màn sau 60 (generator sinh vô hạn theo seed nên mở rộng rất rẻ).
+6. Kiểm thử trên thiết bị thật Android + iOS (âm thanh expo-audio, rung,
+   AsyncStorage, hiệu năng bàn 9×9), và cân nhắc thêm màn sau 60 (generator
+   sinh vô hạn theo seed nên mở rộng rất rẻ).
 
 ## Cấu trúc project
 
@@ -164,14 +197,19 @@ Huy đã có sẵn tài khoản Google Play developer và Apple Developer. Còn 
 App.tsx                     điều hướng màn hình + nối tiến trình
 app.json / eas.json         cấu hình Expo + build EAS (com.litevn.dogdoku)
 src/game/puzzle.ts          generator + solver nghiệm duy nhất + daily/level
+                            + gợi ý logic/chỉ chỗ/bậc nước đi (đợt 2)
+src/game/scoring.ts         điểm theo bậc, combo, khen, sao (điểm v2)
+src/audio.ts                nhạc/hiệu ứng gốc qua expo-audio (đợt 2)
+assets/audio/               asset âm thanh tổng hợp (scripts/generate-audio.py)
 src/components/Dog.tsx      chó SVG gốc (9 giống/màu), xương vàng, tim
 src/screens/HomeScreen.tsx  màn chính, chọn màn, daily/streak, thống kê, cài đặt
-src/screens/GameScreen.tsx  gameplay: tim, gợi ý, undo, thắng/thua, xương vàng
+src/screens/GameScreen.tsx  gameplay: tim, công cụ mốc, combo/khen, undo, thắng/thua
 src/screens/PaywallScreen.tsx  Premium năm/tháng + Remove Ads mua đứt (stub)
 src/monetization.ts         cấu hình trần quảng cáo + stub AdMob/RevenueCat
 src/storage.ts              AsyncStorage: tiến trình, streak, thống kê, cài đặt
 src/theme.ts                màu vùng + bảng màu chó
 scripts/verify-generator.ts kiểm chứng generator ≥100 màn nghiệm duy nhất
+scripts/generate-audio.py   sinh lại toàn bộ asset âm thanh gốc
 screenshots/                4 ảnh chụp UI thật từ bản export web
 phan-tich-meowdoku.md       báo cáo giai đoạn 1 (bài học sản phẩm)
 ```

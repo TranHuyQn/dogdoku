@@ -7,13 +7,24 @@ import PaywallScreen from './src/screens/PaywallScreen';
 import { dailyPuzzle, dateKey, prefetchLevel, puzzleForLevel } from './src/game/puzzle';
 import {
   AUTO_X_UNLOCK_LEVEL,
+  claimPremiumDailyGift,
+  consumeTool,
   DEFAULT_PROGRESS,
+  DRAFT_UNLOCK_LEVEL,
+  grantTool,
+  HEAL_UNLOCK_LEVEL,
   isAutoXUnlocked,
+  isDraftUnlocked,
+  isHealUnlocked,
+  isMouseUnlocked,
   loadProgress,
+  MOUSE_UNLOCK_LEVEL,
   saveProgress,
   streakGift,
   Progress,
+  ToolKind,
 } from './src/storage';
+import { configureAudio } from './src/audio';
 import { shouldShowInterstitialStub } from './src/monetization';
 import { COLORS } from './src/theme';
 import { Backdrop, Entrance, IdleBob } from './src/components/ui';
@@ -47,6 +58,7 @@ export default function App() {
   const [loaded, setLoaded] = useState(false);
   const [screen, setScreen] = useState<Screen>(initial.screen);
   const [gameNonce, setGameNonce] = useState(0);
+  const [premiumGiftNotice, setPremiumGiftNotice] = useState<string | null>(null);
   const levelsSinceAd = useRef(0);
   const lastAdAt = useRef(0);
 
@@ -60,6 +72,17 @@ export default function App() {
         }
         p.daily.streak = Math.max(p.daily.streak, 3);
         p.daily.bestStreak = Math.max(p.daily.bestStreak, 5);
+      }
+      // Quà công cụ hằng ngày của Premium (mục 12): cấp khi mở app, có trần kho.
+      const gift = claimPremiumDailyGift(p, dateKey(new Date()));
+      const giftParts = [
+        gift.hint ? `+${gift.hint} gợi ý` : null,
+        gift.mouse ? `+${gift.mouse} chuột` : null,
+        gift.heal ? `+${gift.heal} hồi tim` : null,
+      ].filter(Boolean);
+      if (giftParts.length > 0) {
+        setPremiumGiftNotice(`Quà Premium hôm nay: ${giftParts.join(', ')}`);
+        saveProgress(p);
       }
       setProgress(p);
       setLoaded(true);
@@ -90,6 +113,12 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [screen.name, todayKey],
   );
+
+  // Nhạc/hiệu ứng theo cài đặt (mục 4); web chờ tương tác đầu tiên.
+  useEffect(() => {
+    if (!loaded) return;
+    configureAudio({ music: progress.settings.music, sfx: progress.settings.sfx });
+  }, [loaded, progress.settings.music, progress.settings.sfx]);
 
   // Sinh trước màn kế ở nền để bấm "Màn tiếp theo" là vào ngay.
   useEffect(() => {
@@ -130,7 +159,9 @@ export default function App() {
           p.daily.lastCompletedKey = todayKey;
           p.daily.completedKeys.push(todayKey);
           const gift = streakGift(p.daily.streak);
-          if (gift) p.hints += gift;
+          (Object.keys(gift) as ToolKind[]).forEach((kind) => {
+            grantTool(p, kind, gift[kind] ?? 0);
+          });
         }
         p.stats.played += 1;
         p.stats.won += 1;
@@ -141,6 +172,38 @@ export default function App() {
       });
     },
     [todayKey, update],
+  );
+
+  // Nhân đôi điểm lưu thật vào kỷ lục màn + điểm cao nhất (sửa bug mục 8).
+  const handleScoreDoubled = useCallback(
+    (level: number | null, doubledScore: number) => {
+      update((p) => {
+        if (level !== null) {
+          const prev = p.completed[String(level)];
+          if (prev) {
+            p.completed[String(level)] = {
+              ...prev,
+              score: Math.max(prev.score, doubledScore),
+            };
+          }
+        }
+        p.stats.bestScore = Math.max(p.stats.bestScore, doubledScore);
+        return p;
+      });
+    },
+    [update],
+  );
+
+  const toggleSetting = useCallback(
+    (k: 'music' | 'sfx' | 'haptics' | 'autoX') => {
+      update((p) => {
+        const settings = { ...p.settings, [k]: !p.settings[k] };
+        // Giữ toggle legacy `sound` đồng bộ cho dữ liệu cũ.
+        settings.sound = settings.music || settings.sfx;
+        return { ...p, settings };
+      });
+    },
+    [update],
   );
 
   if (!loaded) {
@@ -158,17 +221,45 @@ export default function App() {
 
   const commonGameProps = {
     hints: progress.hints,
+    mouseTools: progress.tools.mouse,
+    healTools: progress.tools.heal,
     premium: progress.monetization.premium,
     // Tự X chỉ có hiệu lực sau mốc mở khóa; cài đặt đã lưu của người chơi cũ
     // giữ nguyên và tự bật lại khi qua mốc (mục 6).
-    settings: { ...progress.settings, autoX: progress.settings.autoX && autoXUnlocked },
+    settings: {
+      music: progress.settings.music,
+      sfx: progress.settings.sfx,
+      haptics: progress.settings.haptics,
+      autoX: progress.settings.autoX && autoXUnlocked,
+    },
     autoXUnlocked,
     autoXUnlockLevel: AUTO_X_UNLOCK_LEVEL,
-    onConsumeHint: () => update((p) => ({ ...p, hints: Math.max(0, p.hints - 1) })),
+    draftUnlocked: isDraftUnlocked(progress),
+    draftUnlockLevel: DRAFT_UNLOCK_LEVEL,
+    mouseUnlocked: isMouseUnlocked(progress),
+    mouseUnlockLevel: MOUSE_UNLOCK_LEVEL,
+    healUnlocked: isHealUnlocked(progress),
+    healUnlockLevel: HEAL_UNLOCK_LEVEL,
+    onConsumeTool: (kind: ToolKind) =>
+      update((p) => {
+        consumeTool(p, kind);
+        return p;
+      }),
+    onRefundTool: (kind: ToolKind) =>
+      update((p) => {
+        grantTool(p, kind, 1);
+        return p;
+      }),
+    onEarnTool: (kind: ToolKind) =>
+      update((p) => {
+        grantTool(p, kind, 1);
+        return p;
+      }),
     onToggleAutoX: () => {
       if (!autoXUnlocked) return;
-      update((p) => ({ ...p, settings: { ...p.settings, autoX: !p.settings.autoX } }));
+      toggleSetting('autoX');
     },
+    onToggleSetting: (k: 'music' | 'sfx') => toggleSetting(k),
     onExit: () => setScreen({ name: 'home' }),
   };
 
@@ -182,6 +273,7 @@ export default function App() {
         <HomeScreen
           progress={progress}
           dailyDoneToday={dailyDoneToday}
+          premiumGiftNotice={premiumGiftNotice}
           onPlayLevel={(level) => {
             setGameNonce((x) => x + 1);
             setScreen({ name: 'level', level });
@@ -193,7 +285,7 @@ export default function App() {
           onOpenPaywall={() => setScreen({ name: 'paywall' })}
           onToggleSetting={(k) => {
             if (k === 'autoX' && !autoXUnlocked) return;
-            update((p) => ({ ...p, settings: { ...p.settings, [k]: !p.settings[k] } }));
+            toggleSetting(k);
           }}
         />
       )}
@@ -202,13 +294,16 @@ export default function App() {
           premium={progress.monetization.premium}
           removeAds={progress.monetization.removeAds}
           onPurchased={(kind) =>
-            update((p) => ({
-              ...p,
-              monetization: {
+            update((p) => {
+              p.monetization = {
+                ...p.monetization,
                 premium: p.monetization.premium || kind === 'premium',
                 removeAds: p.monetization.removeAds || kind === 'removeAds',
-              },
-            }))
+              };
+              // Premium mới kích hoạt nhận luôn quà công cụ hôm nay.
+              if (kind === 'premium') claimPremiumDailyGift(p, dateKey(new Date()));
+              return p;
+            })
           }
           onExit={() => setScreen({ name: 'home' })}
         />
@@ -230,6 +325,7 @@ export default function App() {
             premium: progress.monetization.premium,
           })}
           onWin={(r) => handleWinLevel(screen.level, r)}
+          onScoreDoubled={(score) => handleScoreDoubled(screen.level, score)}
           onNext={
             screen.level < TOTAL_LEVELS
               ? () => {
@@ -253,6 +349,7 @@ export default function App() {
           subtitle={`${todayKey} • Chuỗi ${progress.daily.streak} ngày • Quà mốc ngày 4 & 7`}
           demoPrefillDogs={initial.demoPrefill}
           onWin={handleWinDaily}
+          onScoreDoubled={(score) => handleScoreDoubled(null, score)}
           {...commonGameProps}
         />
       )}
