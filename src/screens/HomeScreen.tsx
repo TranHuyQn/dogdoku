@@ -151,7 +151,7 @@ export default function HomeScreen(props: Props) {
               <IdleBob distance={3} rotate={5}>
                 <GoldenBone size={30} />
               </IdleBob>
-              <Text style={styles.boneText}>Đặt chó cạnh xương vàng để nhặt +50 điểm</Text>
+              <Text style={styles.boneText}>Đặt chó cạnh xương vàng để nhặt +500 điểm</Text>
               <SparkleIcon size={18} />
             </View>
             <View style={[styles.seasonPill, { backgroundColor: season.soft }]}>
